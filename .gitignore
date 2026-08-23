@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+.idea/
+TestResults/
+artifacts/
+driver/_upstream/
+driver/ReferenceAudioCodec/
+driver/ReferenceCommon/
+driver/MICROSOFT-SAMPLES-LICENSE
+*.user
+*.suo
+*_wpftmp.csproj
+*.pfx
+*.cer
+*.cat
+*.sys
