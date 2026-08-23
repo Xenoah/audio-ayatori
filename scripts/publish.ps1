@@ -12,11 +12,10 @@ if (Test-Path $output) {
     Remove-Item -Recurse -Force $output
 }
 
-dotnet restore (Join-Path $root "AudioAyatori.sln") --locked-mode
+dotnet restore (Join-Path $root "AudioAyatori.sln")
 dotnet test (Join-Path $root "AudioAyatori.sln") -c Release --no-restore
 dotnet restore (Join-Path $root "src/AudioAyatori.App/AudioAyatori.App.csproj") `
-    -r $Runtime `
-    --locked-mode
+    -r $Runtime
 dotnet publish (Join-Path $root "src/AudioAyatori.App/AudioAyatori.App.csproj") `
     -c Release `
     -r $Runtime `

@@ -21,7 +21,7 @@ jobs:
           global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore .\AudioAyatori.sln --locked-mode
+        run: dotnet restore .\AudioAyatori.sln
 
       - name: Build
         run: dotnet build .\AudioAyatori.sln -c Release --no-restore

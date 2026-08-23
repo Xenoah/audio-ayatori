@@ -6,7 +6,6 @@
     <Authors>Xenoah</Authors>
     <Product>Audio Ayatori</Product>
     <RepositoryUrl>https://github.com/Xenoah/audio-ayatori</RepositoryUrl>
-    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
