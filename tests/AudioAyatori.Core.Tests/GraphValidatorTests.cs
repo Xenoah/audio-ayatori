@@ -35,6 +35,54 @@ public sealed class GraphValidatorTests
     }
 
     [Fact]
+    public void CycleAnalyzer_ReturnsOnlyNodesAndConnectionsInsideCycle()
+    {
+        var capture = Node("Capture", NodeKind.Capture);
+        var firstMixer = Node("First", NodeKind.Mixer);
+        var secondMixer = Node("Second", NodeKind.Mixer);
+        var render = Node("Render", NodeKind.Render);
+        var intoCycle = Connection(capture, firstMixer);
+        var firstHalf = Connection(firstMixer, secondMixer);
+        var secondHalf = Connection(secondMixer, firstMixer);
+        var outOfCycle = Connection(secondMixer, render);
+        var profile = Profile(
+            new[] { capture, firstMixer, secondMixer, render },
+            new[] { intoCycle, firstHalf, secondHalf, outOfCycle });
+
+        var analysis = GraphCycleAnalyzer.Analyze(profile);
+
+        Assert.True(analysis.HasCycles);
+        Assert.True(new HashSet<Guid> { firstMixer.Id, secondMixer.Id }
+            .SetEquals(analysis.NodeIds));
+        Assert.True(new HashSet<Guid> { firstHalf.Id, secondHalf.Id }
+            .SetEquals(analysis.ConnectionIds));
+    }
+
+    [Fact]
+    public void CycleAnalyzer_RecognizesCandidateThatClosesExistingPath()
+    {
+        var firstMixer = Node("First", NodeKind.Mixer);
+        var secondMixer = Node("Second", NodeKind.Mixer);
+        var render = Node("Render", NodeKind.Render);
+        var profile = Profile(
+            new[] { firstMixer, secondMixer, render },
+            new[]
+            {
+                Connection(firstMixer, secondMixer),
+                Connection(secondMixer, render),
+            });
+
+        Assert.True(GraphCycleAnalyzer.WouldCreateCycle(
+            profile,
+            secondMixer.Id,
+            firstMixer.Id));
+        Assert.False(GraphCycleAnalyzer.WouldCreateCycle(
+            profile,
+            firstMixer.Id,
+            render.Id));
+    }
+
+    [Fact]
     public void Validate_RejectsConnectionsAgainstPortDirection()
     {
         var capture = Node("Capture", NodeKind.Capture);

@@ -6,21 +6,27 @@ on:
       tag:
         description: Release tag
         required: true
-        default: v0.1.0-alpha.1
+        default: v0.2.0-alpha.1
   push:
     branches:
       - release/v*
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-test-release:
+  build_test_package:
     runs-on: windows-latest
     timeout-minutes: 30
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag }}
+      release_sha: ${{ steps.release.outputs.sha }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-dotnet@v4
         with:
@@ -43,6 +49,7 @@ jobs:
             throw "Unsupported release event: $env:GITHUB_EVENT_NAME ($env:REF_NAME)"
           }
           "tag=$tag" >> $env:GITHUB_OUTPUT
+          "sha=$env:GITHUB_SHA" >> $env:GITHUB_OUTPUT
 
       - name: Validate tag
         shell: pwsh
@@ -58,27 +65,188 @@ jobs:
             throw "Tag $env:RELEASE_TAG does not match project version $expectedTag"
           }
 
+      - name: Validate release source
+        shell: pwsh
+        run: |
+          $mainSha = (git rev-parse origin/main).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not resolve origin/main."
+          }
+          $headSha = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not resolve release HEAD."
+          }
+          if ($headSha -ne $mainSha) {
+            throw "Release source $headSha must exactly match origin/main ($mainSha)."
+          }
+
       - name: Test and publish win-x64
         shell: pwsh
         run: .\scripts\publish.ps1 -Runtime win-x64
 
-      - name: Package
+      - name: Package and verify
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
+          $runtimeDirectory = "artifacts/win-x64"
+          $symbolsDirectory = "artifacts/win-x64-symbols"
           $archive = "artifacts/audio-ayatori-$env:RELEASE_TAG-win-x64.zip"
-          Compress-Archive -Path "artifacts/win-x64/*" -DestinationPath $archive -CompressionLevel Optimal
+          $symbolsArchive = "artifacts/audio-ayatori-$env:RELEASE_TAG-win-x64-symbols.zip"
+          $checksums = "artifacts/audio-ayatori-$env:RELEASE_TAG-SHA256SUMS.txt"
+
+          Compress-Archive -Path "$runtimeDirectory/*" -DestinationPath $archive -CompressionLevel Optimal
+          Compress-Archive -Path "$symbolsDirectory/*" -DestinationPath $symbolsArchive -CompressionLevel Optimal
+
+          $smokeRoot = Join-Path $env:RUNNER_TEMP "audio-ayatori-$env:GITHUB_RUN_ID"
+          $runtimeSmoke = Join-Path $smokeRoot "runtime"
+          $symbolsSmoke = Join-Path $smokeRoot "symbols"
+          New-Item -ItemType Directory -Path $runtimeSmoke, $symbolsSmoke -Force | Out-Null
+          Expand-Archive -Path $archive -DestinationPath $runtimeSmoke
+          Expand-Archive -Path $symbolsArchive -DestinationPath $symbolsSmoke
+
+          $requiredFiles = @(
+            "AudioAyatori.exe",
+            "README.md",
+            "CHANGELOG.md",
+            "LICENSE",
+            "THIRD-PARTY-NOTICES.md",
+            "licenses/naudio-LICENSE.txt",
+            "licenses/dotnet-runtime-LICENSE.txt",
+            "licenses/dotnet-runtime-THIRD-PARTY-NOTICES.txt",
+            "licenses/wpf-LICENSE.txt",
+            "licenses/wpf-THIRD-PARTY-NOTICES.txt"
+          )
+          foreach ($relativePath in $requiredFiles) {
+            if (-not (Test-Path (Join-Path $runtimeSmoke $relativePath) -PathType Leaf)) {
+              throw "Release archive is missing required file: $relativePath"
+            }
+          }
+
+          $runtimePdbs = @(Get-ChildItem -Path $runtimeSmoke -Filter "*.pdb" -File -Recurse)
+          if ($runtimePdbs.Count -ne 0) {
+            throw "Release archive contains PDB files; symbols must be separate."
+          }
+
+          $symbolFiles = @(Get-ChildItem -Path $symbolsSmoke -File -Recurse)
+          if ($symbolFiles.Count -eq 0 -or @($symbolFiles | Where-Object Extension -ne ".pdb").Count -ne 0) {
+            throw "Symbols archive must contain one or more PDB files and no runtime files."
+          }
+
+          $expectedVersion = $env:RELEASE_TAG.Substring(1)
+          $productVersion = (Get-Item (Join-Path $runtimeSmoke "AudioAyatori.exe")).VersionInfo.ProductVersion
+          $versionMatches = $productVersion -eq $expectedVersion
+          if (-not $versionMatches) {
+            $versionMatches = $productVersion.StartsWith("$expectedVersion+", [StringComparison]::Ordinal)
+          }
+          if (-not $versionMatches) {
+            throw "AudioAyatori.exe product version '$productVersion' does not match '$expectedVersion'."
+          }
+
+          @($archive, $symbolsArchive) | ForEach-Object {
+            $file = Get-Item $_
+            $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash *$($file.Name)"
+          } | Set-Content -Path $checksums -Encoding utf8NoBOM
+
+      - name: Extract release notes
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          $changelog = Get-Content .\CHANGELOG.md -Raw
+          $escapedTag = [Regex]::Escape($env:RELEASE_TAG)
+          $firstVersion = [Regex]::Match($changelog, "(?m)^##[ \t]+(?<tag>v\S+)")
+          if (-not $firstVersion.Success -or $firstVersion.Groups["tag"].Value -ne $env:RELEASE_TAG) {
+            throw "The first version in CHANGELOG.md must be $env:RELEASE_TAG"
+          }
+          $pattern = "(?ms)^##[ \t]+$escapedTag(?:[ \t]+.*)?\r?\n.*?(?=^##[ \t]+v|\z)"
+          $section = [Regex]::Match($changelog, $pattern)
+          if (-not $section.Success) {
+            throw "CHANGELOG.md does not contain a section for $env:RELEASE_TAG"
+          }
+          $notes = "artifacts/release-notes-$env:RELEASE_TAG.md"
+          Set-Content -Path $notes -Value $section.Value.Trim() -Encoding utf8NoBOM
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: audio-ayatori-${{ steps.release.outputs.tag }}
+          path: |
+            artifacts/audio-ayatori-${{ steps.release.outputs.tag }}-win-x64.zip
+            artifacts/audio-ayatori-${{ steps.release.outputs.tag }}-win-x64-symbols.zip
+            artifacts/audio-ayatori-${{ steps.release.outputs.tag }}-SHA256SUMS.txt
+            artifacts/release-notes-${{ steps.release.outputs.tag }}.md
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: build_test_package
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: audio-ayatori-${{ needs.build_test_package.outputs.release_tag }}
+          path: artifacts
 
       - name: Create prerelease
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.build_test_package.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.build_test_package.outputs.release_sha }}
         run: |
           $archive = "artifacts/audio-ayatori-$env:RELEASE_TAG-win-x64.zip"
-          gh release create $env:RELEASE_TAG $archive `
-            --target $env:GITHUB_SHA `
+          $symbolsArchive = "artifacts/audio-ayatori-$env:RELEASE_TAG-win-x64-symbols.zip"
+          $checksums = "artifacts/audio-ayatori-$env:RELEASE_TAG-SHA256SUMS.txt"
+          $notes = "artifacts/release-notes-$env:RELEASE_TAG.md"
+          foreach ($path in @($archive, $symbolsArchive, $checksums, $notes)) {
+            if (-not (Test-Path $path -PathType Leaf)) {
+              throw "Verified release bundle is missing: $path"
+            }
+          }
+
+          $expectedHashes = @{}
+          foreach ($line in Get-Content $checksums) {
+            if ($line -notmatch '^(?<hash>[0-9a-f]{64}) \*(?<name>.+)$') {
+              throw "Invalid checksum manifest line: $line"
+            }
+            $expectedHashes[$Matches.name] = $Matches.hash
+          }
+          if ($expectedHashes.Count -ne 2) {
+            throw "Checksum manifest must contain exactly the runtime and symbols archives."
+          }
+          foreach ($path in @($archive, $symbolsArchive)) {
+            $name = Split-Path $path -Leaf
+            $actual = (Get-FileHash -Path $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expectedHashes[$name] -ne $actual) {
+              throw "Checksum mismatch after artifact transfer: $name"
+            }
+          }
+
+          $matchingRefsJson = gh api `
+            "repos/$env:GH_REPO/git/matching-refs/tags/$env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Could not verify whether tag $env:RELEASE_TAG already exists."
+          }
+          $matchingRefs = @($matchingRefsJson | ConvertFrom-Json)
+          $exactTag = @($matchingRefs | Where-Object ref -eq "refs/tags/$env:RELEASE_TAG")
+          if ($exactTag.Count -ne 0) {
+            throw "Tag $env:RELEASE_TAG already exists; refusing to publish against an unverified tag."
+          }
+
+          gh release create $env:RELEASE_TAG $archive $symbolsArchive $checksums `
+            --target $env:RELEASE_SHA `
             --title "Audio Ayatori $env:RELEASE_TAG" `
-            --notes-file CHANGELOG.md `
+            --notes-file $notes `
             --prerelease
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create failed with exit code $LASTEXITCODE."
+          }

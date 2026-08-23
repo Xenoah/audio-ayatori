@@ -32,7 +32,7 @@
                     </Border>
                     <StackPanel>
                         <TextBlock Text="Audio Ayatori" FontSize="17" FontWeight="SemiBold" />
-                        <TextBlock Text="Windows audio patchbay · v0.1.0-alpha.1" Foreground="#7F91A8" FontSize="10" />
+                        <TextBlock x:Name="AppVersionText" Text="Windows audio patchbay" Foreground="#7F91A8" FontSize="10" />
                     </StackPanel>
                 </StackPanel>
                 <TextBlock x:Name="ProfileTitleText" Grid.Column="1" Text="New profile" Foreground="#AFC0D3" VerticalAlignment="Center" HorizontalAlignment="Center" />
@@ -65,22 +65,22 @@
                     </StackPanel>
 
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
-                        <Button Content="録音入力として追加" Click="AddCapture_Click" />
-                        <Button Content="再生音ループバックとして追加" Click="AddLoopback_Click" />
-                        <Button Content="出力として追加" Click="AddRender_Click" />
+                        <Button x:Name="AddCaptureButton" Content="録音入力として追加" Click="AddCapture_Click" IsEnabled="False" />
+                        <Button x:Name="AddLoopbackButton" Content="再生音ループバックとして追加" Click="AddLoopback_Click" IsEnabled="False" />
+                        <Button x:Name="AddRenderButton" Content="出力として追加" Click="AddRender_Click" IsEnabled="False" />
                         <Separator Margin="4,8" Background="#253246" />
                         <Button Content="＋ Mixerノード" Click="AddMixer_Click" />
-                        <Button Content="＋ Audio Ayatori仮想ポート" Click="AddVirtualPort_Click" />
+                        <Button Content="＋ 選択中の既存仮想デバイス" Click="AddExistingVirtualDevice_Click" />
                     </StackPanel>
 
-                    <ListBox x:Name="EndpointList" SelectionMode="Single">
+                    <ListBox x:Name="EndpointList" SelectionMode="Single" SelectionChanged="EndpointList_SelectionChanged">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Border Padding="7" Margin="2" BorderBrush="#243245" BorderThickness="0,0,0,1">
                                     <StackPanel>
                                         <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#EAF2F9" />
                                         <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-                                            <TextBlock Text="{Binding Flow}" Foreground="#61DDB0" FontSize="10" />
+                                            <TextBlock Text="{Binding SupportedUsesLabel}" Foreground="#61DDB0" FontSize="10" />
                                             <TextBlock Text="  default: " Foreground="#6F8196" FontSize="10" />
                                             <TextBlock Text="{Binding IsDefault}" Foreground="#9AACC0" FontSize="10" />
                                             <TextBlock Text="  virtual: " Foreground="#6F8196" FontSize="10" />
@@ -102,7 +102,7 @@
                         <controls:GraphCanvas x:Name="GraphEditor" Width="1180" Height="780" />
                     </ScrollViewer>
                     <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="10,6" Background="#D9121A24" CornerRadius="6" IsHitTestVisible="False">
-                        <TextBlock Text="出力ポートをクリック → 入力ポートをクリックして接続 / 右クリックで取消" Foreground="#9FB0C4" FontSize="11" />
+                        <TextBlock Text="出力 → 入力で接続 / ⚠ はループ候補 / Delete・Backspaceで選択削除 / 右クリックで取消" Foreground="#9FB0C4" FontSize="11" />
                     </Border>
                 </Grid>
             </Border>
@@ -146,6 +146,7 @@
                                                     <TextBlock Text="{Binding DeviceName}" TextWrapping="Wrap" Foreground="#E8F0F8" FontSize="11" />
                                                     <TextBlock Text="{Binding LatencyMilliseconds, StringFormat='reported latency: {0} ms'}" Foreground="#7F91A8" FontSize="10" />
                                                     <TextBlock Text="{Binding LowLatencyActive, StringFormat='low latency active: {0}'}" Foreground="#7F91A8" FontSize="10" />
+                                                    <TextBlock Text="{Binding FallbackReason, StringFormat='fallback: {0}'}" Foreground="#7F91A8" FontSize="10" TextWrapping="Wrap" />
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>
@@ -154,11 +155,11 @@
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Text="VIRTUAL PORT" Foreground="#91A3B8" FontSize="11" FontWeight="SemiBold" Margin="0,18,0,8" />
-                        <Border Background="#151B21" BorderBrush="#5F5027" BorderThickness="1" CornerRadius="7" Padding="12">
+                        <TextBlock Text="VIRTUAL DEVICES" Foreground="#91A3B8" FontSize="11" FontWeight="SemiBold" Margin="0,18,0,8" />
+                        <Border Background="#101D1B" BorderBrush="#2E6758" BorderThickness="1" CornerRadius="7" Padding="12">
                             <StackPanel>
-                                <TextBlock Text="ACXドライバー未導入" Foreground="#F0C760" FontWeight="SemiBold" />
-                                <TextBlock Text="v0.1.0-alpha.1は既存エンドポイントを利用できます。新しいWindowsデバイスの公開には、driver/ の実装・HLK・Microsoft署名が必要です。" Foreground="#A7AFAF" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0" />
+                                <TextBlock Text="既存の仮想デバイスを利用できます" Foreground="#7FE3BE" FontWeight="SemiBold" />
+                                <TextBlock Text="一覧の virtual: True を選ぶと、録音側はCapture、再生側はRenderとして追加します。Audio Ayatori独自ACXポートの作成は保留中です。" Foreground="#A7BDB7" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0" />
                             </StackPanel>
                         </Border>
                     </StackPanel>

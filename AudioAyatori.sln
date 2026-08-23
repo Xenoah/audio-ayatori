@@ -10,6 +10,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioAyatori.App", "src\Aud
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioAyatori.Core.Tests", "tests\AudioAyatori.Core.Tests\AudioAyatori.Core.Tests.csproj", "{92D36428-D639-4D68-9E9A-2A490F7EBF64}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioAyatori.Audio.Windows.Tests", "tests\AudioAyatori.Audio.Windows.Tests\AudioAyatori.Audio.Windows.Tests.csproj", "{EF366795-58F1-4B94-9781-A723EF1487FC}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -32,6 +34,10 @@ Global
 		{92D36428-D639-4D68-9E9A-2A490F7EBF64}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{92D36428-D639-4D68-9E9A-2A490F7EBF64}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{92D36428-D639-4D68-9E9A-2A490F7EBF64}.Release|Any CPU.Build.0 = Release|Any CPU
+		{EF366795-58F1-4B94-9781-A723EF1487FC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{EF366795-58F1-4B94-9781-A723EF1487FC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{EF366795-58F1-4B94-9781-A723EF1487FC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{EF366795-58F1-4B94-9781-A723EF1487FC}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

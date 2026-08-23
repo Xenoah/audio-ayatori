@@ -4,17 +4,6 @@ namespace AudioAyatori.Audio.Windows;
 
 public sealed class WasapiEndpointCatalog : IAudioEndpointCatalog
 {
-    private static readonly string[] VirtualMarkers =
-    [
-        "virtual",
-        "vb-audio",
-        "cable input",
-        "cable output",
-        "voicemeeter",
-        "audio ayatori",
-        "audio-ayatori",
-    ];
-
     public IReadOnlyList<AudioEndpointDescriptor> GetActiveEndpoints()
     {
         using var enumerator = new MMDeviceEnumerator();
@@ -65,15 +54,49 @@ public sealed class WasapiEndpointCatalog : IAudioEndpointCatalog
         {
             using (device)
             {
-                var name = device.FriendlyName;
+                // A malformed optional property on one third-party endpoint must not
+                // make every other Windows endpoint disappear from the picker.
+                var id = TryRead(() => device.ID);
+                if (string.IsNullOrWhiteSpace(id))
+                {
+                    continue;
+                }
+
+                var friendlyName = TryRead(() => device.FriendlyName);
+                var deviceName = TryRead(() => device.DeviceFriendlyName);
+                var name = FirstNonBlank(friendlyName, deviceName, id);
                 destination.Add(new AudioEndpointDescriptor(
-                    device.ID,
+                    id,
                     name,
                     endpointFlow,
-                    defaultIds.Contains(device.ID),
-                    VirtualMarkers.Any(marker =>
-                        name.Contains(marker, StringComparison.OrdinalIgnoreCase))));
+                    defaultIds.Contains(id),
+                    EndpointRoutingPolicy.IsVirtualEndpoint(friendlyName, deviceName)));
             }
         }
+    }
+
+    private static string? TryRead(Func<string> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string FirstNonBlank(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value;
+            }
+        }
+
+        throw new ArgumentException("At least one endpoint label must be present.", nameof(values));
     }
 }

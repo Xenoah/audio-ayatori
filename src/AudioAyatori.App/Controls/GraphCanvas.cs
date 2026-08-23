@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using AudioAyatori.Core.Models;
+using AudioAyatori.Core.Validation;
 
 namespace AudioAyatori.App.Controls;
 
@@ -15,6 +16,8 @@ public sealed class GraphCanvas : FrameworkElement
     private const double NodeWidth = 196d;
     private const double NodeHeight = 82d;
     private const double PortRadius = 7d;
+    private static readonly TimeSpan AnimationFrameInterval =
+        TimeSpan.FromMilliseconds(1000d / 30d);
 
     private static readonly Brush CanvasBrush = Brush("#0A0F16");
     private static readonly Brush GridBrush = Brush("#15202D");
@@ -24,26 +27,44 @@ public sealed class GraphCanvas : FrameworkElement
     private static readonly Brush MutedBrush = Brush("#657184");
     private static readonly Brush AccentBrush = Brush("#45D5A2");
     private static readonly Brush CaptureBrush = Brush("#57B8FF");
+    private static readonly Brush LoopbackBrush = Brush("#4FE0D0");
     private static readonly Brush MixerBrush = Brush("#C68CFF");
     private static readonly Brush RenderBrush = Brush("#FFB457");
+    private static readonly Brush FlowDotBrush = Brush("#F4FFFC");
+    private static readonly Brush FlowGlowBrush = Brush("#6645D5A2");
+    private static readonly Brush WarningBrush = Brush("#FFCC66");
+    private static readonly Brush WarningFillBrush = Brush("#CC3D2D16");
     private static readonly Pen GridPen = Pen(GridBrush, 1d);
     private static readonly Pen EdgePen = Pen(AccentBrush, 2.2d);
     private static readonly Pen MutedEdgePen = Pen(MutedBrush, 1.5d, [4d, 4d]);
     private static readonly Pen SelectedEdgePen = Pen(Brush("#FFFFFF"), 3.2d);
+    private static readonly Pen CandidatePortPen = Pen(AccentBrush, 2d);
+    private static readonly Pen CycleEdgePen = Pen(WarningBrush, 2.6d, [7d, 3d]);
+    private static readonly Pen WarningPen = Pen(WarningBrush, 1.5d);
 
     private AudioProfile _profile = AudioProfile.Create("New profile");
+    private GraphCycleAnalysis _cycleAnalysis;
     private Guid? _selectedNodeId;
     private Guid? _selectedConnectionId;
     private Guid? _pendingSourceNodeId;
     private Guid? _dragNodeId;
     private Vector _dragOffset;
+    private bool _isRoutingActive;
+    private bool _animationSubscribed;
+    private TimeSpan? _lastRenderingTime;
+    private double _flowPhase;
+    private (Guid SourceNodeId, Guid TargetNodeId)? _transientCycleWarning;
+    private DateTimeOffset _transientCycleWarningExpiresAt;
 
     public GraphCanvas()
     {
+        _cycleAnalysis = GraphCycleAnalyzer.Analyze(_profile);
         Focusable = true;
         MinWidth = 980d;
         MinHeight = 680d;
         ClipToBounds = true;
+        Loaded += (_, _) => UpdateAnimationSubscription();
+        Unloaded += (_, _) => SetAnimationSubscription(false);
     }
 
     public event Action<Guid>? NodeSelected;
@@ -56,11 +77,31 @@ public sealed class GraphCanvas : FrameworkElement
 
     public event Action<Guid, double, double>? NodeMoved;
 
+    public event Action? DeleteSelectionRequested;
+
     public AudioProfile Profile => _profile;
+
+    public bool IsRoutingActive
+    {
+        get => _isRoutingActive;
+        set
+        {
+            if (_isRoutingActive == value)
+            {
+                return;
+            }
+
+            _isRoutingActive = value;
+            _lastRenderingTime = null;
+            UpdateAnimationSubscription();
+            InvalidateVisual();
+        }
+    }
 
     public void SetProfile(AudioProfile profile)
     {
         _profile = profile ?? throw new ArgumentNullException(nameof(profile));
+        _cycleAnalysis = GraphCycleAnalyzer.Analyze(_profile);
         if (_selectedNodeId is Guid nodeId && !_profile.Nodes.Any(node => node.Id == nodeId))
         {
             _selectedNodeId = null;
@@ -79,6 +120,11 @@ public sealed class GraphCanvas : FrameworkElement
     {
         _selectedNodeId = nodeId;
         _selectedConnectionId = null;
+        if (nodeId is null)
+        {
+            _pendingSourceNodeId = null;
+        }
+
         InvalidateVisual();
     }
 
@@ -89,6 +135,19 @@ public sealed class GraphCanvas : FrameworkElement
         InvalidateVisual();
     }
 
+    public void ShowCycleWarning(Guid sourceNodeId, Guid targetNodeId)
+    {
+        if (!GraphCycleAnalyzer.WouldCreateCycle(_profile, sourceNodeId, targetNodeId))
+        {
+            return;
+        }
+
+        _transientCycleWarning = (sourceNodeId, targetNodeId);
+        _transientCycleWarningExpiresAt = DateTimeOffset.UtcNow.AddSeconds(1.4d);
+        UpdateAnimationSubscription();
+        InvalidateVisual();
+    }
+
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
@@ -96,14 +155,22 @@ public sealed class GraphCanvas : FrameworkElement
         DrawGrid(drawingContext);
 
         var nodes = NodesById();
+        var cyclicConnectionIds = _cycleAnalysis.ConnectionIds;
         foreach (var connection in _profile.Connections)
         {
             if (nodes.TryGetValue(connection.SourceNodeId, out var source) &&
                 nodes.TryGetValue(connection.TargetNodeId, out var target))
             {
-                DrawConnection(drawingContext, connection, source, target);
+                DrawConnection(
+                    drawingContext,
+                    connection,
+                    source,
+                    target,
+                    cyclicConnectionIds.Contains(connection.Id));
             }
         }
+
+        DrawTransientCycleWarning(drawingContext, nodes);
 
         foreach (var node in _profile.Nodes)
         {
@@ -115,6 +182,7 @@ public sealed class GraphCanvas : FrameworkElement
         {
             var position = OutputPort(pendingNode);
             drawingContext.DrawEllipse(null, Pen(AccentBrush, 3d), position, 11d, 11d);
+            DrawConnectionCandidates(drawingContext, pendingNode);
         }
     }
 
@@ -238,6 +306,16 @@ public sealed class GraphCanvas : FrameworkElement
             _pendingSourceNodeId = null;
             InvalidateVisual();
             e.Handled = true;
+            return;
+        }
+
+        if ((e.Key == Key.Delete || e.Key == Key.Back) &&
+            Keyboard.Modifiers == ModifierKeys.None &&
+            (_selectedNodeId is not null || _selectedConnectionId is not null))
+        {
+            _pendingSourceNodeId = null;
+            DeleteSelectionRequested?.Invoke();
+            e.Handled = true;
         }
     }
 
@@ -259,15 +337,28 @@ public sealed class GraphCanvas : FrameworkElement
         DrawingContext context,
         AudioConnection connection,
         AudioNode source,
-        AudioNode target)
+        AudioNode target,
+        bool isCyclic)
     {
         var start = OutputPort(source);
         var end = InputPort(target);
         var geometry = ConnectionGeometry(start, end);
-        var pen = connection.Id == _selectedConnectionId
+        var pen = isCyclic
+            ? CycleEdgePen
+            : connection.Id == _selectedConnectionId
             ? SelectedEdgePen
             : connection.Muted ? MutedEdgePen : EdgePen;
         context.DrawGeometry(null, pen, geometry);
+
+        if (_isRoutingActive && !connection.Muted)
+        {
+            DrawFlowDots(context, start, end);
+        }
+
+        if (isCyclic)
+        {
+            DrawWarningBadge(context, PointOnConnection(start, end, 0.52d));
+        }
 
         if (Math.Abs(connection.GainDb) > 0.05d)
         {
@@ -281,26 +372,25 @@ public sealed class GraphCanvas : FrameworkElement
     {
         var bounds = NodeBounds(node);
         var selected = node.Id == _selectedNodeId;
-        context.DrawRoundedRectangle(
+        context.DrawGeometry(
             selected ? SelectedNodeBrush : NodeBrush,
             Pen(selected ? AccentBrush : KindBrush(node.Kind), selected ? 2.2d : 1.3d),
-            bounds,
-            8d,
-            8d);
+            NodeGeometry(bounds, node.Kind));
 
-        context.DrawRectangle(
-            KindBrush(node.Kind),
-            null,
-            new Rect(bounds.X, bounds.Y, 5d, bounds.Height));
+        var symbol = Text(KindSymbol(node.Kind), 22d, KindBrush(node.Kind), FontWeights.SemiBold);
+        var symbolPosition = new Point(
+            bounds.X + 27d - symbol.WidthIncludingTrailingWhitespace / 2d,
+            bounds.Y + 27d - symbol.Height / 2d);
+        context.DrawText(symbol, symbolPosition);
 
         var title = Text(node.Name, 14d, TextBrush, FontWeights.SemiBold);
-        title.MaxTextWidth = NodeWidth - 28d;
+        title.MaxTextWidth = NodeWidth - 65d;
         title.MaxTextHeight = 22d;
         title.Trimming = TextTrimming.CharacterEllipsis;
-        context.DrawText(title, new Point(bounds.X + 15d, bounds.Y + 13d));
+        context.DrawText(title, new Point(bounds.X + 50d, bounds.Y + 13d));
 
         var subtitle = Text(NodeLabel(node.Kind), 11d, KindBrush(node.Kind));
-        context.DrawText(subtitle, new Point(bounds.X + 15d, bounds.Y + 48d));
+        context.DrawText(subtitle, new Point(bounds.X + 50d, bounds.Y + 48d));
 
         if (HasInput(node.Kind))
         {
@@ -311,6 +401,71 @@ public sealed class GraphCanvas : FrameworkElement
         {
             context.DrawEllipse(KindBrush(node.Kind), Pen(CanvasBrush, 2d), OutputPort(node), PortRadius, PortRadius);
         }
+    }
+
+    private void DrawFlowDots(DrawingContext context, Point start, Point end)
+    {
+        const int dotCount = 4;
+        for (var index = 0; index < dotCount; index++)
+        {
+            var progress = (_flowPhase + index / (double)dotCount) % 1d;
+            var position = PointOnConnection(start, end, progress);
+            context.DrawEllipse(FlowGlowBrush, null, position, 7d, 7d);
+            context.DrawEllipse(FlowDotBrush, null, position, 2.7d, 2.7d);
+        }
+    }
+
+    private void DrawConnectionCandidates(DrawingContext context, AudioNode source)
+    {
+        foreach (var target in _profile.Nodes.Where(node => HasInput(node.Kind)))
+        {
+            var port = InputPort(target);
+            if (GraphCycleAnalyzer.WouldCreateCycle(_profile, source.Id, target.Id))
+            {
+                DrawWarningBadge(context, new Point(port.X, port.Y - 19d));
+                continue;
+            }
+
+            context.DrawEllipse(null, CandidatePortPen, port, 11d, 11d);
+        }
+    }
+
+    private void DrawTransientCycleWarning(
+        DrawingContext context,
+        IReadOnlyDictionary<Guid, AudioNode> nodes)
+    {
+        if (!HasTransientCycleWarning ||
+            _transientCycleWarning is not { } warning ||
+            !nodes.TryGetValue(warning.SourceNodeId, out var source) ||
+            !nodes.TryGetValue(warning.TargetNodeId, out var target))
+        {
+            return;
+        }
+
+        var start = OutputPort(source);
+        var end = InputPort(target);
+        context.DrawGeometry(null, CycleEdgePen, ConnectionGeometry(start, end));
+        DrawWarningBadge(context, PointOnConnection(start, end, 0.52d));
+    }
+
+    private static void DrawWarningBadge(DrawingContext context, Point center)
+    {
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            path.BeginFigure(new Point(center.X, center.Y - 10d), true, true);
+            path.LineTo(new Point(center.X + 10d, center.Y + 8d), true, false);
+            path.LineTo(new Point(center.X - 10d, center.Y + 8d), true, false);
+        }
+
+        geometry.Freeze();
+        context.DrawGeometry(WarningFillBrush, WarningPen, geometry);
+        var warning = Text("!", 12d, WarningBrush, FontWeights.Bold);
+        context.DrawText(
+            warning,
+            new Point(
+                center.X - warning.WidthIncludingTrailingWhitespace / 2d,
+                center.Y - warning.Height / 2d + 1d));
     }
 
     private Guid? HitTestConnection(Point point)
@@ -377,6 +532,70 @@ public sealed class GraphCanvas : FrameworkElement
         return geometry;
     }
 
+    private static Point PointOnConnection(Point start, Point end, double progress)
+    {
+        var controlOffset = Math.Max(55d, Math.Abs(end.X - start.X) * 0.45d);
+        return Bezier(
+            start,
+            new Point(start.X + controlOffset, start.Y),
+            new Point(end.X - controlOffset, end.Y),
+            end,
+            progress);
+    }
+
+    private static Geometry NodeGeometry(Rect bounds, NodeKind kind)
+    {
+        if (kind == NodeKind.Capture)
+        {
+            var rounded = new RectangleGeometry(bounds, 24d, 24d);
+            rounded.Freeze();
+            return rounded;
+        }
+
+        Point[] points = kind switch
+        {
+            NodeKind.Loopback =>
+            [
+                new(bounds.Left + 15d, bounds.Top),
+                new(bounds.Right - 15d, bounds.Top),
+                new(bounds.Right, bounds.Top + bounds.Height / 2d),
+                new(bounds.Right - 15d, bounds.Bottom),
+                new(bounds.Left + 15d, bounds.Bottom),
+                new(bounds.Left, bounds.Top + bounds.Height / 2d),
+            ],
+            NodeKind.Mixer =>
+            [
+                new(bounds.Left + 11d, bounds.Top),
+                new(bounds.Right - 11d, bounds.Top),
+                new(bounds.Right, bounds.Top + 11d),
+                new(bounds.Right, bounds.Bottom - 11d),
+                new(bounds.Right - 11d, bounds.Bottom),
+                new(bounds.Left + 11d, bounds.Bottom),
+                new(bounds.Left, bounds.Bottom - 11d),
+                new(bounds.Left, bounds.Top + 11d),
+            ],
+            NodeKind.Render =>
+            [
+                bounds.TopLeft,
+                new(bounds.Right - 22d, bounds.Top),
+                new(bounds.Right, bounds.Top + bounds.Height / 2d),
+                new(bounds.Right - 22d, bounds.Bottom),
+                bounds.BottomLeft,
+            ],
+            _ => [bounds.TopLeft, bounds.TopRight, bounds.BottomRight, bounds.BottomLeft],
+        };
+
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
+        {
+            context.BeginFigure(points[0], true, true);
+            context.PolyLineTo(points[1..], true, false);
+        }
+
+        geometry.Freeze();
+        return geometry;
+    }
+
     private static Point Bezier(Point p0, Point p1, Point p2, Point p3, double t)
     {
         var oneMinusT = 1d - t;
@@ -426,9 +645,19 @@ public sealed class GraphCanvas : FrameworkElement
         _ => kind.ToString().ToUpperInvariant(),
     };
 
+    private static string KindSymbol(NodeKind kind) => kind switch
+    {
+        NodeKind.Capture => "◉",
+        NodeKind.Loopback => "↻",
+        NodeKind.Mixer => "Σ",
+        NodeKind.Render => "▸",
+        _ => "•",
+    };
+
     private static Brush KindBrush(NodeKind kind) => kind switch
     {
-        NodeKind.Capture or NodeKind.Loopback => CaptureBrush,
+        NodeKind.Capture => CaptureBrush,
+        NodeKind.Loopback => LoopbackBrush,
         NodeKind.Mixer => MixerBrush,
         NodeKind.Render => RenderBrush,
         _ => TextBrush,
@@ -467,5 +696,61 @@ public sealed class GraphCanvas : FrameworkElement
 
         pen.Freeze();
         return pen;
+    }
+
+    private bool HasTransientCycleWarning =>
+        _transientCycleWarning is not null &&
+        DateTimeOffset.UtcNow < _transientCycleWarningExpiresAt;
+
+    private void UpdateAnimationSubscription() =>
+        SetAnimationSubscription(
+            IsLoaded && (_isRoutingActive || HasTransientCycleWarning));
+
+    private void SetAnimationSubscription(bool subscribe)
+    {
+        if (_animationSubscribed == subscribe)
+        {
+            return;
+        }
+
+        if (subscribe)
+        {
+            _lastRenderingTime = null;
+            CompositionTarget.Rendering += CompositionTarget_Rendering;
+        }
+        else
+        {
+            CompositionTarget.Rendering -= CompositionTarget_Rendering;
+        }
+
+        _animationSubscribed = subscribe;
+    }
+
+    private void CompositionTarget_Rendering(object? sender, EventArgs eventArgs)
+    {
+        if (_transientCycleWarning is not null && !HasTransientCycleWarning)
+        {
+            _transientCycleWarning = null;
+            UpdateAnimationSubscription();
+            InvalidateVisual();
+        }
+
+        if (eventArgs is not RenderingEventArgs rendering)
+        {
+            return;
+        }
+
+        if (_lastRenderingTime is TimeSpan previousRenderingTime)
+        {
+            var elapsed = rendering.RenderingTime - previousRenderingTime;
+            if (elapsed >= TimeSpan.Zero && elapsed < AnimationFrameInterval)
+            {
+                return;
+            }
+        }
+
+        _lastRenderingTime = rendering.RenderingTime;
+        _flowPhase = rendering.RenderingTime.TotalSeconds * 0.42d % 1d;
+        InvalidateVisual();
     }
 }

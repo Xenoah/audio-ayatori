@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.IO;
+using System.Reflection;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
 using AudioAyatori.Audio.Windows;
@@ -25,16 +27,26 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        AppVersionText.Text = $"Windows audio patchbay · v{GetProductVersion()}";
 
         GraphEditor.NodeSelected += SelectNode;
         GraphEditor.ConnectionSelected += SelectConnection;
         GraphEditor.SelectionCleared += ClearSelection;
         GraphEditor.ConnectionRequested += AddConnection;
         GraphEditor.NodeMoved += MoveNode;
+        GraphEditor.DeleteSelectionRequested += DeleteCurrentSelection;
         _audioEngine.SnapshotChanged += AudioEngine_SnapshotChanged;
 
         SetProfile(_profile);
         Loaded += (_, _) => RefreshEndpoints();
+    }
+
+    private static string GetProductVersion()
+    {
+        var informationalVersion = Assembly.GetExecutingAssembly()
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?
+            .InformationalVersion;
+        return informationalVersion?.Split('+', 2)[0] ?? "unknown";
     }
 
     private void RefreshEndpoints_Click(object sender, RoutedEventArgs e) =>
@@ -42,7 +54,7 @@ public partial class MainWindow : Window
 
     private void AddCapture_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedEndpoint(EndpointFlow.Capture, out var endpoint))
+        if (!TryGetSelectedEndpoint(NodeKind.Capture, out var endpoint))
         {
             return;
         }
@@ -52,7 +64,7 @@ public partial class MainWindow : Window
 
     private void AddLoopback_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedEndpoint(EndpointFlow.Render, out var endpoint))
+        if (!TryGetSelectedEndpoint(NodeKind.Loopback, out var endpoint))
         {
             return;
         }
@@ -62,7 +74,7 @@ public partial class MainWindow : Window
 
     private void AddRender_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryGetSelectedEndpoint(EndpointFlow.Render, out var endpoint))
+        if (!TryGetSelectedEndpoint(NodeKind.Render, out var endpoint))
         {
             return;
         }
@@ -82,15 +94,36 @@ public partial class MainWindow : Window
         AddNode(node);
     }
 
-    private void AddVirtualPort_Click(object sender, RoutedEventArgs e)
+    private void AddExistingVirtualDevice_Click(object sender, RoutedEventArgs e)
     {
-        MessageBox.Show(
-            this,
-            "新しいWindowsオーディオデバイスを追加するには、ACXカーネルドライバーのビルド、実機検証、HLK、Microsoft署名が必要です。\n\n" +
-            "このv0.1.0-alpha.1は署名済みドライバーを同梱していないため、既に導入済みのVB-CABLE等を左の一覧から利用してください。独自ポートの設計と制御契約は driver/ にあります。",
-            "Audio Ayatori仮想ポート",
-            MessageBoxButton.OK,
-            MessageBoxImage.Information);
+        if (EndpointList.SelectedItem is not AudioEndpointDescriptor endpoint)
+        {
+            MessageBox.Show(
+                this,
+                "左の一覧から既存の仮想オーディオデバイスを選択してください。",
+                "仮想デバイスの選択が必要です",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        if (!endpoint.IsVirtual)
+        {
+            MessageBox.Show(
+                this,
+                $"「{endpoint.Name}」は仮想デバイスとして認識されていません。\n\n" +
+                "通常のデバイスは上の録音入力／再生音ループバック／出力ボタンから追加してください。",
+                "既存の仮想デバイスを選択してください",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        var kind = endpoint.Flow == EndpointFlow.Capture
+            ? NodeKind.Capture
+            : NodeKind.Render;
+        AddEndpointNode(endpoint, kind);
+        SetStatus($"既存の仮想デバイス「{endpoint.Name}」を{kind}として追加しました。");
     }
 
     private async void StartEngine_Click(object sender, RoutedEventArgs e)
@@ -263,7 +296,10 @@ public partial class MainWindow : Window
         });
     }
 
-    private void DeleteSelection_Click(object sender, RoutedEventArgs e)
+    private void DeleteSelection_Click(object sender, RoutedEventArgs e) =>
+        DeleteCurrentSelection();
+
+    private void DeleteCurrentSelection()
     {
         if (_selectedConnectionId is Guid connectionId)
         {
@@ -311,6 +347,7 @@ public partial class MainWindow : Window
         IsEnabled = false;
         SetStatus("音声リソースを終了しています…");
         _audioEngine.SnapshotChanged -= AudioEngine_SnapshotChanged;
+        GraphEditor.IsRoutingActive = false;
         try
         {
             await _audioEngine.DisposeAsync();
@@ -330,31 +367,59 @@ public partial class MainWindow : Window
     {
         try
         {
+            var selectedId = (EndpointList.SelectedItem as AudioEndpointDescriptor)?.Id;
             var endpoints = _endpointCatalog.GetActiveEndpoints();
             EndpointList.ItemsSource = endpoints;
-            EndpointList.SelectedItem = endpoints.FirstOrDefault(endpoint => endpoint.IsDefault) ?? endpoints.FirstOrDefault();
-            SetStatus($"{endpoints.Count}個の有効なWindowsオーディオエンドポイントを検出しました。");
+            EndpointList.SelectedItem = endpoints.FirstOrDefault(endpoint =>
+                    string.Equals(endpoint.Id, selectedId, StringComparison.OrdinalIgnoreCase)) ??
+                endpoints.FirstOrDefault(endpoint => endpoint.IsDefault) ??
+                endpoints.FirstOrDefault();
+
+            var captures = endpoints.Count(endpoint => endpoint.Flow == EndpointFlow.Capture);
+            var renders = endpoints.Count(endpoint => endpoint.Flow == EndpointFlow.Render);
+            var virtualEndpoints = endpoints.Count(endpoint => endpoint.IsVirtual);
+            SetStatus(
+                $"有効なWindowsエンドポイント: 録音 {captures} / 再生 {renders} / 仮想 {virtualEndpoints}");
         }
         catch (Exception exception)
         {
             EndpointList.ItemsSource = null;
+            UpdateEndpointButtons(null);
             MessageBox.Show(this, exception.Message, "デバイス列挙に失敗", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
+    private void EndpointList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateEndpointButtons(EndpointList.SelectedItem as AudioEndpointDescriptor);
+
+    private void UpdateEndpointButtons(AudioEndpointDescriptor? endpoint)
+    {
+        AddCaptureButton.IsEnabled = endpoint?.Supports(NodeKind.Capture) == true;
+        AddLoopbackButton.IsEnabled = endpoint?.Supports(NodeKind.Loopback) == true;
+        AddRenderButton.IsEnabled = endpoint?.Supports(NodeKind.Render) == true;
+    }
+
     private bool TryGetSelectedEndpoint(
-        EndpointFlow requiredFlow,
+        NodeKind requestedKind,
         out AudioEndpointDescriptor endpoint)
     {
-        if (EndpointList.SelectedItem is AudioEndpointDescriptor selected && selected.Flow == requiredFlow)
+        if (EndpointList.SelectedItem is AudioEndpointDescriptor selected &&
+            selected.Supports(requestedKind))
         {
             endpoint = selected;
             return true;
         }
 
         endpoint = null!;
-        var label = requiredFlow == EndpointFlow.Capture ? "録音" : "再生";
-        MessageBox.Show(this, $"左の一覧から{label}エンドポイントを選択してください。", "選択が必要です", MessageBoxButton.OK, MessageBoxImage.Information);
+        var label = EndpointRoutingPolicy.GetRequiredFlow(requestedKind) == EndpointFlow.Capture
+            ? "録音（Capture）"
+            : "再生（Render）";
+        MessageBox.Show(
+            this,
+            $"左の一覧から{label}エンドポイントを選択してください。",
+            "選択が必要です",
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
         return false;
     }
 
@@ -389,6 +454,12 @@ public partial class MainWindow : Window
         if (error is not null)
         {
             MessageBox.Show(this, error.Message, "接続できません", MessageBoxButton.OK, MessageBoxImage.Warning);
+            if (error.Code == GraphValidationCodes.Cycle)
+            {
+                // Keep the rejected path visible after the modal explanation closes.
+                GraphEditor.ShowCycleWarning(sourceNodeId, targetNodeId);
+            }
+
             return;
         }
 
@@ -544,7 +615,8 @@ public partial class MainWindow : Window
         UpdateGraphSummary();
         if (_audioEngine.Snapshot.IsRunning)
         {
-            SetStatus("グラフを変更しました。音声へ反映するには停止して再開始してください。");
+            GraphEditor.IsRoutingActive = false;
+            SetStatus("グラフを変更しました。誤表示を防ぐためフロー表示を停止しています。音声へは停止・再開始で反映します。");
         }
         else if (!quiet)
         {
@@ -559,6 +631,7 @@ public partial class MainWindow : Window
 
     private void ApplySnapshot(AudioEngineSnapshot snapshot)
     {
+        GraphEditor.IsRoutingActive = snapshot.IsRunning;
         RuntimeEndpointList.ItemsSource = snapshot.Endpoints;
         EngineStateText.Text = snapshot.IsRunning
             ? $"実行中 · {snapshot.Endpoints.Count} endpoints"

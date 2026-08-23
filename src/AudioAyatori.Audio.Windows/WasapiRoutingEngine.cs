@@ -328,14 +328,23 @@ public sealed class WasapiRoutingEngine : IAudioRoutingEngine
 
         public void Start()
         {
+            // Arm every paced mixer before sources begin producing samples.
             foreach (var render in _renders)
             {
-                render.Player.Play();
+                render.Mixer.Start();
             }
 
+            // Captures must be live before playback pulls its first buffer. Starting
+            // players first can let a streaming provider report end-of-stream while
+            // the selected microphone or virtual cable has not delivered a packet yet.
             foreach (var capture in _captures.Values)
             {
                 capture.Recorder.StartRecording();
+            }
+
+            foreach (var render in _renders)
+            {
+                render.Player.Play();
             }
 
             _started = true;
@@ -457,11 +466,23 @@ public sealed class WasapiRoutingEngine : IAudioRoutingEngine
             var device = enumerator.GetDevice(node.DeviceId);
             devices.Add(device);
 
-            var expectedFlow = node.Kind == NodeKind.Capture
-                ? DataFlow.Capture
-                : DataFlow.Render;
-            if (device.DataFlow != expectedFlow)
+            if (device.State != DeviceState.Active)
             {
+                throw new InvalidOperationException(
+                    $"Node '{node.Name}' references an endpoint that is no longer active. " +
+                    "Refresh the endpoint list and select an active device.");
+            }
+
+            var endpointFlow = device.DataFlow switch
+            {
+                DataFlow.Capture => EndpointFlow.Capture,
+                DataFlow.Render => EndpointFlow.Render,
+                _ => throw new InvalidOperationException(
+                    $"Endpoint '{device.FriendlyName}' has unsupported data flow '{device.DataFlow}'."),
+            };
+            if (!EndpointRoutingPolicy.Supports(endpointFlow, node.Kind))
+            {
+                var expectedFlow = EndpointRoutingPolicy.GetRequiredFlow(node.Kind);
                 throw new InvalidOperationException(
                     $"Node '{node.Name}' requires a {expectedFlow} endpoint, " +
                     $"but '{device.FriendlyName}' is {device.DataFlow}.");
@@ -502,13 +523,24 @@ public sealed class WasapiRoutingEngine : IAudioRoutingEngine
             AudioEngineSettings settings,
             Action<Exception> onFault)
         {
+            using var audioClient = device.CreateAudioClient();
+            var requestedFormat = CaptureFormatPolicy.GetRequestedFormat(
+                audioClient.MixFormat,
+                settings);
+
             var builder = new WasapiRecorderBuilder()
                 .WithDevice(device)
-                .WithFormat(WaveFormat.CreateIeeeFloatWaveFormat(
-                    settings.MixSampleRate,
-                    settings.MixChannels))
+                .WithSharedMode()
                 .WithBufferLength(settings.CaptureBufferMilliseconds)
                 .WithMmcssThreadPriority("Pro Audio");
+
+            if (requestedFormat is not null)
+            {
+                // CaptureMixerInput currently supports identical channel counts
+                // and mono/stereo conversion only. Let WASAPI's shared-mode
+                // AutoConvertPcm path downmix wider hardware/virtual endpoints.
+                builder.WithFormat(requestedFormat);
+            }
 
             if (node.Kind == NodeKind.Loopback)
             {
@@ -597,7 +629,7 @@ public sealed class WasapiRoutingEngine : IAudioRoutingEngine
                 capture.AddFeed(input);
             }
 
-            ISampleProvider output = mixer.Output;
+            ISampleProvider output = new ContinuousRealtimeSampleProvider(mixer);
             if (settings.LimitOutput)
             {
                 output = new LimitedSampleProvider(output);
