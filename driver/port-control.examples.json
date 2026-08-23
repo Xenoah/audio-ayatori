@@ -1,0 +1,18 @@
+{
+  "create": {
+    "requestId": "89f6a7db-e52b-4532-917a-96a760b266af",
+    "operation": "create",
+    "name": "Audio Ayatori Cable 1",
+    "sampleRate": 48000,
+    "channels": 2
+  },
+  "remove": {
+    "requestId": "1a583859-14d2-4838-9fc6-b5d55a860d9f",
+    "operation": "remove",
+    "portId": "e49507fa-128b-40af-866a-e5d8eb0e7672"
+  },
+  "list": {
+    "requestId": "e46c7898-7bc5-4484-86df-259222707766",
+    "operation": "list"
+  }
+}

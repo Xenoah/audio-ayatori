@@ -1,0 +1,44 @@
+# Audio Ayatori Virtual Port Driver lane
+
+このディレクトリは独自仮想ポートの設計境界です。v0.1.0-alpha.1にはカーネルバイナリを含みません。
+
+## 採用
+
+- C++20
+- KMDF
+- ACX 1.1
+- 対象: Windows 10 2004以降、x64/ARM64
+- 参照: Microsoft `audio/Acx/Samples/AudioCodec`
+
+## 1ケーブルの構成
+
+- `Audio Ayatori Input N`: render endpoint
+- `Audio Ayatori Output N`: capture endpoint
+- interleaved PCM/float用の境界固定SPSCリング
+- QPC基準の独立したdevice position
+- underrun時はsilence、overrun時は古いデータを破棄して連続性を維持
+- 既定48 kHz / stereo。最初は48 kHz float/PCMへ絞り、HLK後に形式を拡張
+
+ドライバーにはノードグラフ、SRC、UI、プロファイルを持たせません。障害範囲を小さく保つためです。
+
+## 制御面
+
+非管理者UIはローカルの管理サービスへ名前付きパイプで要求します。サービスが要求を検証し、ドライバーIOCTL／ACX Factory Circuitを操作します。要求形式は `port-control.schema.json` を参照してください。
+
+## 参照サンプル取得
+
+Windows上で次を実行するとMicrosoft公式ACX AudioCodec sampleだけを作業用に展開できます。
+
+```powershell
+.\Get-AcxReference.ps1 -Revision <reviewed-40-character-commit-SHA>
+```
+
+このスクリプトはAudio Ayatoriドライバーを生成しません。参照コードを取得するだけです。再現性を保つため、`-Revision`にはレビュー済みの40文字コミットSHAが必須です。
+
+## 完成条件
+
+- renderで書いたPRBSがcaptureから欠落なく取得できる
+- position/cadenceがクライアントのpull周期ではなくQPCと宣言サンプルレートに従う
+- 動的Circuit追加／削除
+- Driver Verifier、HLK、x64/ARM64
+- EV証明書とMicrosoft署名

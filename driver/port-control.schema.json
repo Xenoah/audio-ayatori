@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Xenoah/audio-ayatori/main/driver/port-control.schema.json",
+  "title": "Audio Ayatori virtual port control request",
+  "oneOf": [
+    { "$ref": "#/$defs/create" },
+    { "$ref": "#/$defs/remove" },
+    { "$ref": "#/$defs/list" }
+  ],
+  "$defs": {
+    "base": {
+      "type": "object",
+      "required": ["requestId", "operation"],
+      "properties": {
+        "requestId": { "type": "string", "format": "uuid" },
+        "operation": { "type": "string" }
+      }
+    },
+    "create": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        {
+          "type": "object",
+          "required": ["name", "sampleRate", "channels"],
+          "properties": {
+            "operation": { "const": "create" },
+            "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "sampleRate": { "enum": [44100, 48000, 96000, 192000] },
+            "channels": { "type": "integer", "minimum": 1, "maximum": 8 }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "remove": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        {
+          "type": "object",
+          "required": ["portId"],
+          "properties": {
+            "operation": { "const": "remove" },
+            "portId": { "type": "string", "format": "uuid" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "list": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        {
+          "type": "object",
+          "properties": { "operation": { "const": "list" } }
+        }
+      ],
+      "unevaluatedProperties": false
+    }
+  }
+}

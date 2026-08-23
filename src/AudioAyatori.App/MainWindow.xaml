@@ -1,0 +1,176 @@
+<Window x:Class="AudioAyatori.App.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:AudioAyatori.App.Controls"
+        Title="Audio Ayatori"
+        Width="1440"
+        Height="860"
+        MinWidth="1080"
+        MinHeight="680"
+        Background="{StaticResource WindowBrush}"
+        Foreground="#EDF4FA"
+        FontFamily="Segoe UI"
+        WindowStartupLocation="CenterScreen"
+        Closing="Window_Closing">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="58" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="34" />
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="#101824" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="12,6">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="34" Height="34" Background="{StaticResource AccentBrush}" CornerRadius="8" Margin="0,0,10,0">
+                        <TextBlock Text="A" Foreground="#08120F" FontWeight="Bold" FontSize="19" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel>
+                        <TextBlock Text="Audio Ayatori" FontSize="17" FontWeight="SemiBold" />
+                        <TextBlock Text="Windows audio patchbay · v0.1.0-alpha.1" Foreground="#7F91A8" FontSize="10" />
+                    </StackPanel>
+                </StackPanel>
+                <TextBlock x:Name="ProfileTitleText" Grid.Column="1" Text="New profile" Foreground="#AFC0D3" VerticalAlignment="Center" HorizontalAlignment="Center" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="開く" Click="LoadProfile_Click" />
+                    <Button Content="保存" Click="SaveProfile_Click" />
+                    <Button x:Name="StopButton" Content="停止" Click="StopEngine_Click" IsEnabled="False" />
+                    <Button x:Name="StartButton" Content="▶ ルーティング開始" Click="StartEngine_Click" Background="#167C61" BorderBrush="#45D5A2" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="278" />
+                <ColumnDefinition Width="5" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="5" />
+                <ColumnDefinition Width="294" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Column="0" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0">
+                <DockPanel Margin="12">
+                    <StackPanel DockPanel.Dock="Top">
+                        <Grid Margin="2,0,2,8">
+                            <TextBlock Text="AUDIO ENDPOINTS" Foreground="#91A3B8" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Button Content="更新" HorizontalAlignment="Right" Padding="8,3" Click="RefreshEndpoints_Click" />
+                        </Grid>
+                        <TextBlock Text="Windowsで有効な入出力。VB-CABLEもここに表示されます。" TextWrapping="Wrap" Foreground="#788A9F" FontSize="11" Margin="2,0,2,9" />
+                    </StackPanel>
+
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                        <Button Content="録音入力として追加" Click="AddCapture_Click" />
+                        <Button Content="再生音ループバックとして追加" Click="AddLoopback_Click" />
+                        <Button Content="出力として追加" Click="AddRender_Click" />
+                        <Separator Margin="4,8" Background="#253246" />
+                        <Button Content="＋ Mixerノード" Click="AddMixer_Click" />
+                        <Button Content="＋ Audio Ayatori仮想ポート" Click="AddVirtualPort_Click" />
+                    </StackPanel>
+
+                    <ListBox x:Name="EndpointList" SelectionMode="Single">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Border Padding="7" Margin="2" BorderBrush="#243245" BorderThickness="0,0,0,1">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="#EAF2F9" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                            <TextBlock Text="{Binding Flow}" Foreground="#61DDB0" FontSize="10" />
+                                            <TextBlock Text="  default: " Foreground="#6F8196" FontSize="10" />
+                                            <TextBlock Text="{Binding IsDefault}" Foreground="#9AACC0" FontSize="10" />
+                                            <TextBlock Text="  virtual: " Foreground="#6F8196" FontSize="10" />
+                                            <TextBlock Text="{Binding IsVirtual}" Foreground="#9AACC0" FontSize="10" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <GridSplitter Grid.Column="1" Width="5" Background="#0C121A" HorizontalAlignment="Stretch" />
+
+            <Border Grid.Column="2" Margin="8" Background="#0A0F16" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                <Grid>
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" CanContentScroll="False">
+                        <controls:GraphCanvas x:Name="GraphEditor" Width="1180" Height="780" />
+                    </ScrollViewer>
+                    <Border HorizontalAlignment="Left" VerticalAlignment="Top" Margin="14" Padding="10,6" Background="#D9121A24" CornerRadius="6" IsHitTestVisible="False">
+                        <TextBlock Text="出力ポートをクリック → 入力ポートをクリックして接続 / 右クリックで取消" Foreground="#9FB0C4" FontSize="11" />
+                    </Border>
+                </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="3" Width="5" Background="#0C121A" HorizontalAlignment="Stretch" />
+
+            <Border Grid.Column="4" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="1,0,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14">
+                        <TextBlock Text="INSPECTOR" Foreground="#91A3B8" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,10" />
+                        <Border Background="#0E151E" BorderBrush="#253246" BorderThickness="1" CornerRadius="7" Padding="12">
+                            <StackPanel>
+                                <TextBlock x:Name="SelectionTypeText" Text="未選択" Foreground="#64DDB2" FontSize="11" />
+                                <TextBlock Text="名前" Foreground="#8496AB" FontSize="11" Margin="0,10,0,4" />
+                                <TextBox x:Name="NodeNameBox" IsEnabled="False" LostKeyboardFocus="NodeNameBox_LostKeyboardFocus" KeyDown="NodeNameBox_KeyDown" />
+                                <TextBlock Text="接続ゲイン" Foreground="#8496AB" FontSize="11" Margin="0,12,0,2" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="62" />
+                                    </Grid.ColumnDefinitions>
+                                    <Slider x:Name="GainSlider" Minimum="-60" Maximum="12" Value="0" TickFrequency="3" IsSnapToTickEnabled="False" IsEnabled="False" ValueChanged="GainSlider_ValueChanged" />
+                                    <TextBlock x:Name="GainValueText" Grid.Column="1" Text="0.0 dB" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#DCE8F2" />
+                                </Grid>
+                                <CheckBox x:Name="MuteCheckBox" Content="この接続をミュート" Margin="0,9,0,0" IsEnabled="False" Checked="MuteCheckBox_Changed" Unchecked="MuteCheckBox_Changed" />
+                                <Button x:Name="DeleteSelectionButton" Content="選択項目を削除" Margin="0,12,0,0" IsEnabled="False" Click="DeleteSelection_Click" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="ENGINE" Foreground="#91A3B8" FontSize="11" FontWeight="SemiBold" Margin="0,18,0,8" />
+                        <Border Background="#0E151E" BorderBrush="#253246" BorderThickness="1" CornerRadius="7" Padding="12">
+                            <StackPanel>
+                                <CheckBox x:Name="LowLatencyCheckBox" Content="IAudioClient3 低遅延を試す" IsChecked="True" />
+                                <CheckBox x:Name="LimiterCheckBox" Content="出力を±1.0に制限" IsChecked="True" Margin="0,7,0,0" />
+                                <TextBlock x:Name="EngineStateText" Text="停止中" Foreground="#B8C7D6" Margin="0,10,0,0" TextWrapping="Wrap" />
+                                <ItemsControl x:Name="RuntimeEndpointList" Margin="0,8,0,0">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border BorderBrush="#253246" BorderThickness="0,1,0,0" Padding="0,7">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding DeviceName}" TextWrapping="Wrap" Foreground="#E8F0F8" FontSize="11" />
+                                                    <TextBlock Text="{Binding LatencyMilliseconds, StringFormat='reported latency: {0} ms'}" Foreground="#7F91A8" FontSize="10" />
+                                                    <TextBlock Text="{Binding LowLatencyActive, StringFormat='low latency active: {0}'}" Foreground="#7F91A8" FontSize="10" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="VIRTUAL PORT" Foreground="#91A3B8" FontSize="11" FontWeight="SemiBold" Margin="0,18,0,8" />
+                        <Border Background="#151B21" BorderBrush="#5F5027" BorderThickness="1" CornerRadius="7" Padding="12">
+                            <StackPanel>
+                                <TextBlock Text="ACXドライバー未導入" Foreground="#F0C760" FontWeight="SemiBold" />
+                                <TextBlock Text="v0.1.0-alpha.1は既存エンドポイントを利用できます。新しいWindowsデバイスの公開には、driver/ の実装・HLK・Microsoft署名が必要です。" Foreground="#A7AFAF" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="2" Background="#0E151E" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0">
+            <Grid Margin="12,0">
+                <TextBlock x:Name="StatusText" Text="準備完了" Foreground="#91A3B8" VerticalAlignment="Center" />
+                <TextBlock x:Name="GraphSummaryText" Text="0 nodes · 0 connections" Foreground="#65768A" VerticalAlignment="Center" HorizontalAlignment="Right" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
