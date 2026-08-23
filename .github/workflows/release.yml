@@ -7,6 +7,9 @@ on:
         description: Release tag
         required: true
         default: v0.1.0-alpha.1
+  push:
+    branches:
+      - release/v*
 
 permissions:
   contents: write
@@ -23,10 +26,28 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Resolve release tag
+        id: release
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+            $tag = $env:INPUT_TAG
+          }
+          elseif ($env:GITHUB_EVENT_NAME -eq "push" -and $env:REF_NAME -match '^release/(?<tag>v.+)$') {
+            $tag = $Matches.tag
+          }
+          else {
+            throw "Unsupported release event: $env:GITHUB_EVENT_NAME ($env:REF_NAME)"
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+
       - name: Validate tag
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
             throw "Invalid release tag: $env:RELEASE_TAG"
@@ -44,7 +65,7 @@ jobs:
       - name: Package
         shell: pwsh
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           $archive = "artifacts/audio-ayatori-$env:RELEASE_TAG-win-x64.zip"
           Compress-Archive -Path "artifacts/win-x64/*" -DestinationPath $archive -CompressionLevel Optimal
@@ -53,7 +74,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           $archive = "artifacts/audio-ayatori-$env:RELEASE_TAG-win-x64.zip"
           gh release create $env:RELEASE_TAG $archive `
