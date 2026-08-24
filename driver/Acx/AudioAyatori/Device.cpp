@@ -24,6 +24,7 @@ Environment:
 #include <mmsystem.h>
 #include <ksmedia.h>
 #include "streamengine.h"
+#include "AudioRingBuffer.h"
 #include "DriverSettings.h"
 
 #ifndef __INTELLISENSE__
@@ -156,6 +157,12 @@ Return Value:
     devCtx->Render = nullptr;
     devCtx->Capture = nullptr;
     devCtx->ExcludeD3Cold = WdfFalse;
+    devCtx->Ring = static_cast<PAYATORI_AUDIO_RING>(
+        ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(AYATORI_AUDIO_RING), DRIVER_TAG));
+    RETURN_NTSTATUS_IF_TRUE(devCtx->Ring == nullptr, STATUS_INSUFFICIENT_RESOURCES);
+    RETURN_NTSTATUS_IF_FAILED(AyatoriRingInitialize(devCtx->Ring, AYATORI_RING_CAPACITY_BYTES));
+    devCtx->ActiveRenderStreams = 0;
+    devCtx->ActiveCaptureStreams = 0;
 
     //
     // The driver calls this DDI in its AddDevice callback after creating the PnP
@@ -230,16 +237,6 @@ Return Value:
     RETURN_NTSTATUS_IF_FAILED(Codec_SetPowerPolicy(Device));
 
     //
-    // Setting up the data saving (CSaveData) and wave file reader (CWaveReader)
-    // utility classes which will be used by the virtual streaming engine.
-    //
-    RETURN_NTSTATUS_IF_FAILED(CSaveData::SetDeviceObject(WdfDeviceWdmGetDeviceObject(Device)));
-
-    RETURN_NTSTATUS_IF_FAILED(CSaveData::InitializeWorkItems(WdfDeviceWdmGetDeviceObject(Device)));
-
-    RETURN_NTSTATUS_IF_FAILED(CWaveReader::InitializeWorkItems(WdfDeviceWdmGetDeviceObject(Device)));
-
-    //
     // The driver uses this DDI to associate a circuit to a device. After
     // this call the circuit is not visible until the device goes in D0.
     // For a real driver there should be a check here to make sure the
@@ -298,9 +295,6 @@ Return Value:
     RETURN_NTSTATUS_IF_FAILED(AcxDeviceRemoveCircuit(Device, devCtx->Capture));
 
     // NOTE: Release streaming h/w resources here.
-
-    CSaveData::DestroyWorkItems();
-    CWaveReader::DestroyWorkItems();
 
     status = STATUS_SUCCESS;
 
@@ -435,5 +429,12 @@ Return Value:
     if (devCtx->Capture)
     {
         CodecC_CircuitCleanup(devCtx->Capture);
+    }
+
+    if (devCtx->Ring != nullptr)
+    {
+        AyatoriRingCleanup(devCtx->Ring);
+        ExFreePoolWithTag(devCtx->Ring, DRIVER_TAG);
+        devCtx->Ring = nullptr;
     }
 }

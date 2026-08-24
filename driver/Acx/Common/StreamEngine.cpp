@@ -688,10 +688,12 @@ CRenderStreamEngine::CRenderStreamEngine(
     _In_    ACXSTREAM       Stream,
     _In_    ACXDATAFORMAT   StreamFormat,
     _In_    BOOL            Offload,
-    _In_    CSimPeakMeter * CircuitPeakmeter
+    _In_    CSimPeakMeter * CircuitPeakmeter,
+    _In_    PAYATORI_AUDIO_RING Ring
 
 )
-    : CStreamEngine(Stream, StreamFormat, Offload, CircuitPeakmeter)
+    : CStreamEngine(Stream, StreamFormat, Offload, CircuitPeakmeter),
+    m_Ring(Ring)
 {
     PAGED_CODE();
 }
@@ -708,38 +710,12 @@ PAGED_CODE_SEG
 NTSTATUS
 CRenderStreamEngine::PrepareHardware()
 {
-    NTSTATUS status = STATUS_SUCCESS;
-
     PAGED_CODE();
-
-    status = CStreamEngine::PrepareHardware();
-    if (!NT_SUCCESS(status))
+    NTSTATUS status = CStreamEngine::PrepareHardware();
+    if (NT_SUCCESS(status) && m_Ring != nullptr)
     {
-        goto exit;
+        AyatoriRingReset(m_Ring);
     }
-
-    status = m_SaveData.SetDataFormat((PKSDATAFORMAT)AcxDataFormatGetKsDataFormat(m_StreamFormat));
-    if (!NT_SUCCESS(status))
-    {
-        status = STATUS_SUCCESS;
-        goto exit;
-    }
-
-    status = m_SaveData.Initialize(m_Offload);
-    if (!NT_SUCCESS(status))
-    {
-        status = STATUS_SUCCESS;
-        goto exit;
-    }
-
-    status = m_SaveData.SetMaxWriteSize(m_PacketSize * m_PacketsCount * 16);
-    if (!NT_SUCCESS(status))
-    {
-        status = STATUS_SUCCESS;
-        goto exit;
-    }
-
-exit:
     return status;
 }
 
@@ -749,10 +725,6 @@ NTSTATUS
 CRenderStreamEngine::ReleaseHardware()
 {
     PAGED_CODE();
-
-    m_SaveData.WaitAllWorkItems();
-    m_SaveData.Cleanup();
-
     return CStreamEngine::ReleaseHardware();
 }
 
@@ -777,11 +749,7 @@ CRenderStreamEngine::AssignDrmContentId(
     // Loopback: if CopyProtect is true, disable loopback stream.
     //
     
-    //
-    // Sample writes each stream seperately to disk. If the rights for this
-    // stream indicates that the stream is CopyProtected, stop writing to disk.
-    //
-    m_SaveData.Disable(DrmRights->CopyProtect);
+    UNREFERENCED_PARAMETER(DrmRights);
 
     //
     // From MSDN:
@@ -864,7 +832,10 @@ CRenderStreamEngine::ProcessPacket()
         packetBuffer += m_FirstPacketOffset;
     }
 
-    m_SaveData.WriteData(packetBuffer, m_PacketSize);
+    if (m_Ring != nullptr)
+    {
+        (void)AyatoriRingWrite(m_Ring, packetBuffer, m_PacketSize);
+    }
 }
 
 
@@ -872,18 +843,17 @@ _Use_decl_annotations_
 PAGED_CODE_SEG
 CCaptureStreamEngine::CCaptureStreamEngine(
     _In_    ACXSTREAM       Stream,
-    _In_    ACXDATAFORMAT   StreamFormat
+    _In_    ACXDATAFORMAT   StreamFormat,
+    _In_opt_ PAYATORI_AUDIO_RING Ring
 )
     : CStreamEngine(Stream, StreamFormat, FALSE, NULL),
-    m_EnableWaveCapture(0)
+    m_Ring(Ring)
 {
     PAGED_CODE();
 
     m_CurrentPacketStart.QuadPart = 0;
     m_LastPacketStart.QuadPart = 0;
 
-    RtlInitUnicodeString(&m_HostCaptureFileName, NULL);
-    RtlInitUnicodeString(&m_LoopbackCaptureFileName, NULL);
 }
 
 _Use_decl_annotations_
@@ -891,9 +861,6 @@ PAGED_CODE_SEG
 CCaptureStreamEngine::~CCaptureStreamEngine()
 {
     PAGED_CODE();
-
-    RtlFreeUnicodeString(&m_HostCaptureFileName);
-    RtlFreeUnicodeString(&m_LoopbackCaptureFileName);
 }
 
 _Use_decl_annotations_
@@ -901,44 +868,8 @@ PAGED_CODE_SEG
 NTSTATUS
 CCaptureStreamEngine::PrepareHardware()
 {
-    NTSTATUS                status = STATUS_SUCCESS;
-    PWAVEFORMATEXTENSIBLE   pwfext = NULL;
-
     PAGED_CODE();
-
-    status = CStreamEngine::PrepareHardware();
-    if (!NT_SUCCESS(status))
-    {
-        goto exit;
-    }
-
-    (void)ReadRegistrySettings();
-
-    pwfext = (PWAVEFORMATEXTENSIBLE)AcxDataFormatGetWaveFormatExtensible(m_StreamFormat);
-    if (pwfext == NULL)
-    {
-        // Cannot initialize reader or generator with a format that's not understood
-        status = STATUS_NO_MATCH;
-        ASSERT(FALSE);
-        goto exit;
-    }
-
-    if (m_EnableWaveCapture)
-    {
-        status = m_WaveReader.Init(pwfext, &m_HostCaptureFileName);
-        if (!NT_SUCCESS(status))
-        {
-            m_EnableWaveCapture = FALSE;
-        }
-    }
-
-    if (!m_EnableWaveCapture)
-    {
-        status = m_ToneGenerator.Init(m_ToneFrequency, pwfext);
-    }
-
-exit:
-    return status;
+    return CStreamEngine::PrepareHardware();
 }
 
 _Use_decl_annotations_
@@ -947,12 +878,6 @@ NTSTATUS
 CCaptureStreamEngine::ReleaseHardware()
 {
     PAGED_CODE();
-
-    if (m_EnableWaveCapture)
-    {
-        m_WaveReader.WaitAllWorkItems();
-    }
-
     return CStreamEngine::ReleaseHardware();
 }
 
@@ -1000,67 +925,14 @@ CCaptureStreamEngine::ProcessPacket()
         packetBuffer += m_FirstPacketOffset;
     }
 
-    if (m_EnableWaveCapture)
+    if (m_Ring != nullptr)
     {
-        m_WaveReader.ReadWaveData(packetBuffer, m_PacketSize);
+        (void)AyatoriRingRead(m_Ring, packetBuffer, m_PacketSize);
     }
     else
     {
-        m_ToneGenerator.GenerateSine(packetBuffer, m_PacketSize);
+        RtlZeroMemory(packetBuffer, m_PacketSize);
     }
-}
-
-_Use_decl_annotations_
-PAGED_CODE_SEG
-NTSTATUS
-CCaptureStreamEngine::ReadRegistrySettings()
-{
-    NTSTATUS                    status;
-    PDRIVER_OBJECT              DriverObject;
-    HANDLE                      DriverKey;
-
-    RTL_QUERY_REGISTRY_TABLE    paramTable[] = {
-        // QueryRoutine     Flags                                           Name                        EntryContext                  DefaultType                                                     DefaultData                   DefaultLength
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"EnableWaveCapture",       &m_EnableWaveCapture,         (REG_DWORD << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_DWORD,  &m_EnableWaveCapture,         sizeof(DWORD) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"HostCaptureFileName",     &m_HostCaptureFileName,       (REG_SZ << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_SZ,        &m_HostCaptureFileName,       sizeof(UNICODE_STRING) },
-        { NULL,   RTL_QUERY_REGISTRY_DIRECT | RTL_QUERY_REGISTRY_TYPECHECK, L"LoopbackCaptureFileName", &m_LoopbackCaptureFileName,   (REG_SZ << RTL_QUERY_REGISTRY_TYPECHECK_SHIFT) | REG_SZ,        &m_LoopbackCaptureFileName,   sizeof(UNICODE_STRING) },
-        { NULL,   0,                                                        NULL,                       NULL,                         0,                                                              NULL,                         0 }
-    };
-
-    PAGED_CODE();
-
-    DriverObject = WdfDriverWdmGetDriverObject(WdfGetDriver());
-    DriverKey = NULL;
-    status = IoOpenDriverRegistryKey(DriverObject, 
-                                 DriverRegKeyParameters,
-                                 KEY_READ,
-                                 0,
-                                 &DriverKey);
-
-    if (!NT_SUCCESS(status))
-    {
-        ASSERT(FALSE);
-        goto exit;
-    }
-
-    status = RtlQueryRegistryValues(RTL_REGISTRY_HANDLE,
-                                  (PCWSTR) DriverKey,
-                                  &paramTable[0],
-                                  NULL,
-                                  NULL);
-
-    if (DriverKey)
-    {
-        ZwClose(DriverKey);
-    }
-
-exit:
-    if (!NT_SUCCESS(status))
-    {
-        m_EnableWaveCapture = FALSE;
-    }
-
-    return status;
 }
 _Use_decl_annotations_
 PAGED_CODE_SEG
@@ -1070,7 +942,7 @@ CBufferedCaptureStreamEngine::CBufferedCaptureStreamEngine(
     _In_ CKeywordDetector* KeywordDetector
 
 )
-    : CCaptureStreamEngine(Stream, StreamFormat),
+    : CCaptureStreamEngine(Stream, StreamFormat, nullptr),
     m_KeywordDetector(KeywordDetector)
 {
     PAGED_CODE();

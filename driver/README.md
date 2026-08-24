@@ -49,7 +49,11 @@ msbuild .\driver\Acx\AudioAyatori\AudioAyatori.Driver.sln `
 
 最初の固定端点は `Audio Ayatori Input 1`（render）と
 `Audio Ayatori Output 1`（capture）です。開発中の導入方法は
-`tests/driver` 配下のスクリプトを参照してください。
+`driver/tests` 配下のスクリプトを参照してください。
+
+最初の搬送形式は48 kHz、stereo、32-bit IEEE float固定です。render packetは
+ケーブル単位のNonPagedリングへ書き込まれ、capture packetが同じリングから
+読み出します。underrunは無音補完、overrunは最古データを破棄します。
 
 ## 完成条件
 

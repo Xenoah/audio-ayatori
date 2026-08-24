@@ -42,6 +42,8 @@ extern "C" {
 // Number of msec for idle timeout.
 #define IDLE_POWER_TIMEOUT 5000
 
+typedef struct _AYATORI_AUDIO_RING AYATORI_AUDIO_RING, *PAYATORI_AUDIO_RING;
+
 extern RECORDER_LOG g_AudioDspLog;
 extern RECORDER_LOG g_AudioDspMcLog;
 
@@ -52,6 +54,9 @@ typedef struct _CODEC_DEVICE_CONTEXT {
     ACXCIRCUIT      Render;
     ACXCIRCUIT      Capture;
     WDF_TRI_STATE   ExcludeD3Cold;
+    PAYATORI_AUDIO_RING Ring;
+    volatile LONG   ActiveRenderStreams;
+    volatile LONG   ActiveCaptureStreams;
 } CODEC_DEVICE_CONTEXT, * PCODEC_DEVICE_CONTEXT;
 
 //

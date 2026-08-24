@@ -69,6 +69,11 @@
     <KMDF_VERSION_MINOR>31</KMDF_VERSION_MINOR>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ImportGroup Label="ExtensionSettings">
   </ImportGroup>
   <ImportGroup Label="PropertySheets">
@@ -149,29 +154,25 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="NewDelete.h" />
+    <ClInclude Include="AudioRingBuffer.h" />
     <ClInclude Include="CircuitHelper.h" />
     <ClInclude Include="KeywordDetector.h" />
     <ClInclude Include="Private.h" />
     <ClInclude Include="Public.h" />
-    <ClInclude Include="SaveData.h" />
     <ClInclude Include="SimPeakMeter.h" />
     <ClInclude Include="StreamEngine.h" />
-    <ClInclude Include="ToneGenerator.h" />
     <ClInclude Include="Trace.h" />
     <ClInclude Include="Trace_macros.h" />
-    <ClInclude Include="WaveReader.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="NewDelete.cpp" />
+    <ClCompile Include="AudioRingBuffer.cpp" />
     <ClCompile Include="captureCircuit.cpp" />
     <ClCompile Include="CircuitHelper.cpp" />
     <ClCompile Include="KeywordDetector.cpp" />
     <ClCompile Include="renderCircuit.cpp" />
-    <ClCompile Include="SaveData.cpp" />
     <ClCompile Include="SimPeakMeter.cpp" />
     <ClCompile Include="StreamEngine.cpp" />
-    <ClCompile Include="ToneGenerator.cpp" />
-    <ClCompile Include="WaveReader.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

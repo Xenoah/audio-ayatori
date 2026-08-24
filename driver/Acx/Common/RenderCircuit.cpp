@@ -302,8 +302,7 @@ Render_AllocateSupportedFormats(
     UNREFERENCED_PARAMETER(CodecRenderPinCount);
 
     NTSTATUS status = STATUS_SUCCESS;
-    ACXDATAFORMAT formatPcm44100c2;
-    ACXDATAFORMAT formatPcm48000c2;
+    ACXDATAFORMAT formatFloat48000c2;
     ACXDATAFORMATLIST formatList;
 
     WDF_OBJECT_ATTRIBUTES attributes;
@@ -314,8 +313,7 @@ Render_AllocateSupportedFormats(
     // Allocate the formats this circuit supports.
     //
 
-    RETURN_NTSTATUS_IF_FAILED(AllocateFormat(Pcm44100c2, Circuit, Device, &formatPcm44100c2));
-    RETURN_NTSTATUS_IF_FAILED(AllocateFormat(Pcm48000c2, Circuit, Device, &formatPcm48000c2));
+    RETURN_NTSTATUS_IF_FAILED(AllocateFormat(Float48000c2, Circuit, Device, &formatFloat48000c2));
 
     ///////////////////////////////////////////////////////////
     //
@@ -335,8 +333,7 @@ Render_AllocateSupportedFormats(
     // The driver uses this DDI to add data formats to the raw
     // processing mode list associated with the current circuit.
     //
-    RETURN_NTSTATUS_IF_FAILED(AcxDataFormatListAddDataFormat(formatList, formatPcm44100c2));
-    RETURN_NTSTATUS_IF_FAILED(AcxDataFormatListAddDataFormat(formatList, formatPcm48000c2));
+    RETURN_NTSTATUS_IF_FAILED(AcxDataFormatListAddDataFormat(formatList, formatFloat48000c2));
 
     return status;
 }
@@ -760,14 +757,19 @@ Return Value:
     // Create the stream.
     //
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, STREAMENGINE_CONTEXT);
-    attributes.EvtDestroyCallback = EvtStreamDestroy;
+    attributes.EvtCleanupCallback = EvtStreamDestroy;
     RETURN_NTSTATUS_IF_FAILED(AcxRtStreamCreate(Device, Circuit, &attributes, &StreamInit, &stream));
 
     //
     // Create the virtual streaming engine which will control
     // streaming logic for the render circuit.
     //
-    renderStreamEngine = new (POOL_FLAG_NON_PAGED, DeviceDriverTag) CRenderStreamEngine(stream, StreamFormat, FALSE, NULL);
+    renderStreamEngine = new (POOL_FLAG_NON_PAGED, DeviceDriverTag) CRenderStreamEngine(
+        stream,
+        StreamFormat,
+        FALSE,
+        NULL,
+        GetCodecDeviceContext(Device)->Ring);
     RETURN_NTSTATUS_IF_TRUE(renderStreamEngine == nullptr, STATUS_INSUFFICIENT_RESOURCES);
 
     streamCtx = GetStreamEngineContext(stream);

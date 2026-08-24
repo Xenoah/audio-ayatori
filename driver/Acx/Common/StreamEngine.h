@@ -1,10 +1,8 @@
 #pragma once
 
-#include "savedata.h"
-#include "tonegenerator.h"
-#include "WaveReader.h"
 #include "SimPeakMeter.h"
 #include "keyworddetector.h"
+#include "AudioRingBuffer.h"
 
 #define HNSTIME_PER_MILLISECOND 10000
 
@@ -295,7 +293,8 @@ public:
         _In_    ACXSTREAM       Stream,
         _In_    ACXDATAFORMAT   StreamFormat,
         _In_    BOOL            Offload,
-        _In_    CSimPeakMeter   *CircuitPeakmeter
+        _In_    CSimPeakMeter   *CircuitPeakmeter,
+        _In_    PAYATORI_AUDIO_RING Ring
         );
 
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -333,7 +332,7 @@ public:
         );
 
 protected:
-    CSaveData m_SaveData;
+    PAYATORI_AUDIO_RING m_Ring;
 
     virtual
     __drv_maxIRQL(DISPATCH_LEVEL)
@@ -349,7 +348,8 @@ public:
     PAGED_CODE_SEG
     CCaptureStreamEngine(
         _In_    ACXSTREAM       Stream,
-        _In_    ACXDATAFORMAT   StreamFormat
+        _In_    ACXDATAFORMAT   StreamFormat,
+        _In_opt_ PAYATORI_AUDIO_RING Ring
         );
 
     __drv_maxIRQL(PASSIVE_LEVEL)
@@ -378,21 +378,13 @@ public:
         );
 
 protected:
-    ToneGenerator   m_ToneGenerator;
-    CWaveReader     m_WaveReader;
-    DWORD           m_EnableWaveCapture;
-    UNICODE_STRING  m_HostCaptureFileName;
-    UNICODE_STRING  m_LoopbackCaptureFileName;
+    PAYATORI_AUDIO_RING m_Ring;
 
     virtual
     __drv_maxIRQL(DISPATCH_LEVEL)
     VOID
     ProcessPacket();
 
-    __drv_maxIRQL(PASSIVE_LEVEL)
-    PAGED_CODE_SEG
-    NTSTATUS
-    ReadRegistrySettings();
 };
 
 class CBufferedCaptureStreamEngine : public CCaptureStreamEngine
