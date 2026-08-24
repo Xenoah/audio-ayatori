@@ -27,7 +27,9 @@ internal static class SecureStateDirectory
         }
 
         var security = directory.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
-        var owner = (SecurityIdentifier)security.GetOwner(typeof(SecurityIdentifier));
+        var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier
+            ?? throw new UnauthorizedAccessException(
+                "The Audio Ayatori state directory has no security identifier owner.");
         if (!owner.Equals(LocalSystem) && !owner.Equals(Administrators))
         {
             throw new UnauthorizedAccessException(

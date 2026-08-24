@@ -267,7 +267,7 @@ finally {
             }
         }
         catch {
-            Write-Warning "Could not remove persistence test cable $createdPortId: $($_.Exception.Message)"
+            Write-Warning "Could not remove persistence test cable ${createdPortId}: $($_.Exception.Message)"
         }
     }
 }

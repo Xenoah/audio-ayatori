@@ -186,7 +186,7 @@ finally {
             }
         }
         catch {
-            Write-Warning "Cleanup could not remove E2E port $id: $($_.Exception.Message)"
+            Write-Warning "Cleanup could not remove E2E port ${id}: $($_.Exception.Message)"
         }
     }
 }
