@@ -12,5 +12,6 @@
   <ItemGroup>
     <ProjectReference Include="..\AudioAyatori.Audio.Windows\AudioAyatori.Audio.Windows.csproj" />
     <ProjectReference Include="..\AudioAyatori.Core\AudioAyatori.Core.csproj" />
+    <ProjectReference Include="..\AudioAyatori.DriverClient\AudioAyatori.DriverClient.csproj" />
   </ItemGroup>
 </Project>

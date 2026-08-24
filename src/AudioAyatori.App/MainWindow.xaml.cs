@@ -9,6 +9,7 @@ using AudioAyatori.Audio.Windows;
 using AudioAyatori.Core.Models;
 using AudioAyatori.Core.Serialization;
 using AudioAyatori.Core.Validation;
+using AudioAyatori.DriverClient;
 
 namespace AudioAyatori.App;
 
@@ -16,6 +17,7 @@ public partial class MainWindow : Window
 {
     private readonly IAudioEndpointCatalog _endpointCatalog = new WasapiEndpointCatalog();
     private readonly IAudioRoutingEngine _audioEngine = new WasapiRoutingEngine();
+    private readonly IPortControlClient _portControlClient = new NamedPipePortControlClient();
     private readonly GraphValidator _validator = new();
     private AudioProfile _profile = AudioProfile.Create("New profile");
     private Guid? _selectedNodeId;
@@ -23,6 +25,7 @@ public partial class MainWindow : Window
     private bool _updatingInspector;
     private bool _closeInProgress;
     private bool _allowClose;
+    private bool _virtualCableBusy;
 
     public MainWindow()
     {
@@ -38,7 +41,21 @@ public partial class MainWindow : Window
         _audioEngine.SnapshotChanged += AudioEngine_SnapshotChanged;
 
         SetProfile(_profile);
-        Loaded += (_, _) => RefreshEndpoints();
+        Loaded += MainWindow_Loaded;
+    }
+
+    private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        RefreshEndpoints();
+        SetVirtualCableBusy(isBusy: true, message: "仮想ケーブル一覧を取得しています…");
+        try
+        {
+            await RefreshVirtualCablesAsync(showErrorDialog: false);
+        }
+        finally
+        {
+            SetVirtualCableBusy(isBusy: false);
+        }
     }
 
     private static string GetProductVersion()
@@ -51,6 +68,108 @@ public partial class MainWindow : Window
 
     private void RefreshEndpoints_Click(object sender, RoutedEventArgs e) =>
         RefreshEndpoints();
+
+    private async void CreateVirtualCable_Click(object sender, RoutedEventArgs e)
+    {
+        var name = VirtualCableNameBox.Text.Trim();
+        if (name.Length == 0)
+        {
+            MessageBox.Show(
+                this,
+                "仮想ケーブル名を入力してください。",
+                "名前が必要です",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+            return;
+        }
+
+        SetVirtualCableBusy(isBusy: true, message: "仮想ケーブルを追加しています…");
+        try
+        {
+            var endpointCountBefore = TryCountAudioAyatoriEndpoints();
+            var created = await _portControlClient.CreateCableAsync(name);
+            await RefreshVirtualCablesAsync(showErrorDialog: false);
+            if (endpointCountBefore is int countBefore)
+            {
+                await WaitForEndpointCountAsync(
+                    count => count >= countBefore + 2,
+                    TimeSpan.FromSeconds(5));
+            }
+            RefreshEndpoints();
+            VirtualCableNameBox.Text = NextVirtualCableName();
+            SetStatus($"仮想ケーブル「{created.Name}」を追加しました。");
+        }
+        catch (Exception exception)
+        {
+            ShowVirtualCableError(exception, "仮想ケーブルを追加できません");
+        }
+        finally
+        {
+            SetVirtualCableBusy(isBusy: false);
+        }
+    }
+
+    private async void RemoveVirtualCable_Click(object sender, RoutedEventArgs e)
+    {
+        if (VirtualCableList.SelectedItem is not VirtualCableInfo selected)
+        {
+            return;
+        }
+
+        var answer = MessageBox.Show(
+            this,
+            $"「{selected.Name}」を削除しますか？\n使用中の場合はドライバーが削除を拒否します。",
+            "仮想ケーブルを削除",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question,
+            MessageBoxResult.No);
+        if (answer != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        SetVirtualCableBusy(isBusy: true, message: "仮想ケーブルを削除しています…");
+        try
+        {
+            var endpointCountBefore = TryCountAudioAyatoriEndpoints();
+            await _portControlClient.RemoveCableAsync(selected.PortId);
+            await RefreshVirtualCablesAsync(showErrorDialog: false);
+            if (endpointCountBefore is int countBefore)
+            {
+                await WaitForEndpointCountAsync(
+                    count => count <= Math.Max(0, countBefore - 2),
+                    TimeSpan.FromSeconds(5));
+            }
+            RefreshEndpoints();
+            SetStatus($"仮想ケーブル「{selected.Name}」を削除しました。");
+        }
+        catch (Exception exception)
+        {
+            ShowVirtualCableError(exception, "仮想ケーブルを削除できません");
+        }
+        finally
+        {
+            SetVirtualCableBusy(isBusy: false);
+        }
+    }
+
+    private async void RefreshVirtualCables_Click(object sender, RoutedEventArgs e)
+    {
+        SetVirtualCableBusy(isBusy: true, message: "仮想ケーブル一覧を更新しています…");
+        try
+        {
+            await RefreshVirtualCablesAsync(showErrorDialog: true);
+            RefreshEndpoints();
+        }
+        finally
+        {
+            SetVirtualCableBusy(isBusy: false);
+        }
+    }
+
+    private void VirtualCableList_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        RemoveVirtualCableButton.IsEnabled =
+            !_virtualCableBusy && VirtualCableList.SelectedItem is VirtualCableInfo;
 
     private void AddCapture_Click(object sender, RoutedEventArgs e)
     {
@@ -386,6 +505,111 @@ public partial class MainWindow : Window
             EndpointList.ItemsSource = null;
             UpdateEndpointButtons(null);
             MessageBox.Show(this, exception.Message, "デバイス列挙に失敗", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async Task RefreshVirtualCablesAsync(bool showErrorDialog)
+    {
+        var selectedId = (VirtualCableList.SelectedItem as VirtualCableInfo)?.PortId;
+        try
+        {
+            var cables = await _portControlClient.ListCablesAsync();
+            VirtualCableList.ItemsSource = cables;
+            VirtualCableList.SelectedItem = cables.FirstOrDefault(cable => cable.PortId == selectedId);
+            VirtualCableStatusText.Text = cables.Count == 0
+                ? "作成済みケーブルはありません"
+                : $"{cables.Count} / {DriverIoctl.MaximumCableCount} cables";
+        }
+        catch (Exception exception)
+        {
+            VirtualCableList.ItemsSource = null;
+            VirtualCableStatusText.Text = exception.Message;
+            if (showErrorDialog)
+            {
+                ShowVirtualCableError(exception, "仮想ケーブル一覧を取得できません");
+            }
+        }
+    }
+
+    private void SetVirtualCableBusy(bool isBusy, string? message = null)
+    {
+        _virtualCableBusy = isBusy;
+        CreateVirtualCableButton.IsEnabled = !isBusy;
+        RefreshVirtualCablesButton.IsEnabled = !isBusy;
+        VirtualCableNameBox.IsEnabled = !isBusy;
+        RemoveVirtualCableButton.IsEnabled =
+            !isBusy && VirtualCableList.SelectedItem is VirtualCableInfo;
+        if (message is not null)
+        {
+            VirtualCableStatusText.Text = message;
+        }
+    }
+
+    private void ShowVirtualCableError(Exception exception, string title)
+    {
+        VirtualCableStatusText.Text = exception.Message;
+        MessageBox.Show(
+            this,
+            exception.Message,
+            title,
+            MessageBoxButton.OK,
+            MessageBoxImage.Error);
+    }
+
+    private string NextVirtualCableName()
+    {
+        var existing = (VirtualCableList.ItemsSource as IEnumerable<VirtualCableInfo>)?
+            .Select(cable => cable.Name)
+            .ToHashSet(StringComparer.CurrentCultureIgnoreCase) ?? [];
+        for (var index = 1; index <= DriverIoctl.MaximumCableCount; index++)
+        {
+            var candidate = $"Audio Ayatori Cable {index}";
+            if (!existing.Contains(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return "Audio Ayatori Cable";
+    }
+
+    private int CountAudioAyatoriEndpoints() =>
+        _endpointCatalog.GetActiveEndpoints().Count(endpoint =>
+            endpoint.Name.Contains("Audio Ayatori", StringComparison.OrdinalIgnoreCase));
+
+    private int? TryCountAudioAyatoriEndpoints()
+    {
+        try
+        {
+            return CountAudioAyatoriEndpoints();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task WaitForEndpointCountAsync(
+        Func<int, bool> condition,
+        TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(350);
+            try
+            {
+                if (condition(CountAudioAyatoriEndpoints()))
+                {
+                    return;
+                }
+            }
+            catch
+            {
+                // The final RefreshEndpoints call owns user-facing enumeration
+                // errors; transient PnP enumeration failures only stop polling.
+                return;
+            }
         }
     }
 
