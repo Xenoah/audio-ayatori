@@ -1,0 +1,63 @@
+name: Driver test tools
+
+on:
+  push:
+    paths:
+      - "driver/tests/**"
+      - "src/AudioAyatori.DriverClient/**"
+      - ".github/workflows/driver-test-tools.yml"
+      - ".github/workflows/driver-live-e2e.yml"
+      - "global.json"
+      - "Directory.Build.props"
+  pull_request:
+    paths:
+      - "driver/tests/**"
+      - "src/AudioAyatori.DriverClient/**"
+      - ".github/workflows/driver-test-tools.yml"
+      - ".github/workflows/driver-live-e2e.yml"
+      - "global.json"
+      - "Directory.Build.props"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-test-tools:
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          Get-ChildItem .\driver\tests -Filter *.ps1 -File | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName,
+              [ref]$tokens,
+              [ref]$errors)
+            foreach ($parseError in @($errors)) {
+              Write-Error "$($_.FullName):$($parseError.Extent.StartLineNumber): $($parseError.Message)"
+              $failed = $true
+            }
+          }
+          if ($failed) {
+            throw "One or more driver-test PowerShell scripts did not parse."
+          }
+
+      - name: Build WASAPI E2E probe
+        shell: pwsh
+        run: >-
+          dotnet build
+          .\driver\tests\AudioAyatori.Driver.E2E\AudioAyatori.Driver.E2E.csproj
+          --configuration Release
+          --nologo

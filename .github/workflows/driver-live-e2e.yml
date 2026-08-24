@@ -1,0 +1,86 @@
+name: Driver live E2E
+
+on:
+  workflow_dispatch:
+    inputs:
+      stress_iterations:
+        description: CREATE/LIST/REMOVE lifecycle iterations
+        required: true
+        default: "100"
+      frames:
+        description: PRBS audio frames at 48 kHz
+        required: true
+        default: "96000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audio-ayatori-driver-live-e2e
+  cancel-in-progress: false
+
+jobs:
+  live-driver-e2e:
+    # This runner must be a disposable, elevated, interactive Windows driver
+    # test machine with the matching test-signed driver installed. This job
+    # publishes and securely installs the matching control service itself.
+    runs-on: [self-hosted, Windows, audio-ayatori-driver-test]
+    environment: driver-test
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: true
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Parse live E2E scripts
+        shell: powershell
+        run: |
+          $failed = $false
+          Get-ChildItem .\driver\tests -Filter *.ps1 -File | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile(
+              $_.FullName,
+              [ref]$tokens,
+              [ref]$errors)
+            foreach ($parseError in @($errors)) {
+              Write-Error "$($_.FullName):$($parseError.Extent.StartLineNumber): $($parseError.Message)"
+              $failed = $true
+            }
+          }
+          if ($failed) { throw "One or more E2E scripts did not parse." }
+
+      - name: Publish matching app and control service
+        shell: pwsh
+        run: .\scripts\publish.ps1 -Runtime win-x64
+
+      - name: Install matching LocalSystem control service
+        shell: powershell
+        run: >-
+          .\artifacts\win-x64\Service\Install-Service.ps1
+
+      - name: Run full driver E2E gate
+        shell: powershell
+        env:
+          STRESS_ITERATIONS: ${{ inputs.stress_iterations }}
+          AUDIO_FRAMES: ${{ inputs.frames }}
+        run: |
+          $stress = 0
+          $frames = 0
+          if (-not [int]::TryParse($env:STRESS_ITERATIONS, [ref]$stress) -or
+              $stress -lt 1 -or $stress -gt 1000) {
+            throw "stress_iterations must be between 1 and 1000."
+          }
+          if (-not [int]::TryParse($env:AUDIO_FRAMES, [ref]$frames) -or
+              $frames -lt 4800 -or $frames -gt 2880000) {
+            throw "frames must be between 4800 and 2880000."
+          }
+          .\driver\tests\Invoke-DriverE2E.ps1 `
+            -StressIterations $stress `
+            -Frames $frames | ConvertTo-Json -Depth 12

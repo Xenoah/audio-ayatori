@@ -10,4 +10,8 @@
     <PackageReference Include="NAudio" Version="3.0.1" />
     <PackageReference Include="NAudio.Extras" Version="3.0.1" />
   </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\AudioAyatori.DriverClient\AudioAyatori.DriverClient.csproj" />
+  </ItemGroup>
 </Project>

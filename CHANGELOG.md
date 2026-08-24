@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### 追加
+
+- C++20／KMDF／ACX 1.1による48 kHz・stereo固定のrender／capture仮想ケーブル
+- AudioCodec sampleのTone Generatorを置き換えるケーブル単位のNonPaged SPSCリング搬送
+- Raw child PDO単位の動的CREATE／LIST／REMOVEと、使用中streamがある場合の削除拒否
+- LocalSystem管理サービス、ProgramData希望状態の永続化、サービス再起動時の同一GUID復元
+- WPFからの仮想ケーブル追加／一覧／削除UI
+- テスト署名・導入・端点確認スクリプトと、PRBS、busy REMOVE、100回ライフサイクル、永続化、ACL境界を検証するWindows E2Eゲート
+
+### 制約
+
+- ドライバーは開発実装であり、公開アーカイブへMicrosoft署名済みパッケージをまだ同梱しません。
+- 実機E2Eはtest-signingを許可した隔離Windows機または保護されたself-hosted runnerで実行する必要があります。
+
 ## v0.2.0-alpha.1 — 2026-08-23
 
 既存のWindowsオーディオ端点を選びやすくし、ノードグラフの状態と信号の流れを把握しやすくしたプレビューです。

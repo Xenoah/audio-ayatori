@@ -61,6 +61,13 @@ CREATE後に `Audio Ayatori Input 1`（render）と
 `Audio Ayatori Output 1`（capture）がケーブルごとに現れます。開発中の導入方法は
 `driver/tests` 配下のスクリプトを参照してください。ドライバー導入直後は管理用FDOだけで、音声端点は0本です。
 
+テスト署名ドライバーとLocalSystem管理サービスを導入した隔離Windows機では、
+次の一括ゲートが動的端点、実音声、削除、永続化、権限境界を検証します。
+
+```powershell
+.\driver\tests\Invoke-DriverE2E.ps1 -StressIterations 100
+```
+
 最初の搬送形式は48 kHz、stereo、32-bit IEEE float固定です。render packetは
 ケーブル単位のNonPagedリングへ書き込まれ、capture packetが同じリングから
 読み出します。underrunは無音補完、overrunは最古データを破棄します。

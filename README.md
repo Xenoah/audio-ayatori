@@ -61,6 +61,7 @@ Windows 10/11用のノード式オーディオ・パッチベイです。マイ�
 - Windows 10 2004以降、推奨はWindows 11
 - .NETデスクトップ開発ワークロードを導入したVisual Studio
 - .NET 10 SDK
+- PowerShell 7（`scripts/publish.ps1` の実行に使用）
 
 ```powershell
 dotnet restore .\AudioAyatori.sln
@@ -86,6 +87,15 @@ dotnet run --project .\src\AudioAyatori.App\AudioAyatori.App.csproj -c Release
 SYSTEM／Administratorsだけが変更できる
 `%ProgramData%\AudioAyatori\virtual-cables.json` へ永続化されます。
 ドライバーの開発用署名・導入手順は [driver/README.md](driver/README.md) を参照してください。
+
+隔離したWindowsテスト機では、サービス導入後に完全な実機ゲートを実行できます。
+
+```powershell
+.\driver\tests\Invoke-DriverE2E.ps1 -StressIterations 100
+```
+
+このゲートはbit-exact PRBS、使用中削除拒否、動的端点の消滅、100回の
+CREATE／LIST／REMOVE、サービス永続化、非管理者pipe／管理者専用IOCTL境界を検証します。
 
 ## 重要な制約
 

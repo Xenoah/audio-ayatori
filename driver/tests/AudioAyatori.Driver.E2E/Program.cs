@@ -1,5 +1,12 @@
 using System.Buffers.Binary;
+using System.ComponentModel;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Text;
 using System.Text.Json;
+using AudioAyatori.DriverClient;
+using Microsoft.Win32.SafeHandles;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 using NAudio.Extras;
@@ -23,7 +30,8 @@ try
 
     if (args.Length == 0)
     {
-        throw new ArgumentException("Command is required: list, loopback, or hold.");
+        throw new ArgumentException(
+            "Command is required: list, loopback, hold, driver-list, driver-remove, or security.");
     }
 
     var command = args[0].ToLowerInvariant();
@@ -33,7 +41,11 @@ try
         "list" => ListEndpoints(),
         "loopback" => await RunLoopbackAsync(options),
         "hold" => await HoldEndpointsAsync(options),
-        _ => throw new ArgumentException($"Unknown command '{command}'. Expected list, loopback, or hold."),
+        "driver-list" => await ListDriverCablesAsync(),
+        "driver-remove" => await RemoveDriverCableAsync(options),
+        "security" => RunRestrictedSecurityProbe(options),
+        _ => throw new ArgumentException(
+            $"Unknown command '{command}'. Expected list, loopback, hold, driver-list, driver-remove, or security."),
     };
 
     Console.Out.WriteLine(JsonSerializer.Serialize(result, jsonOptions));
@@ -79,6 +91,170 @@ static IReadOnlyList<object> ListEndpoints()
     return endpoints;
 }
 
+static async Task<IReadOnlyList<VirtualCableInfo>> ListDriverCablesAsync()
+{
+    var driver = new WindowsVirtualCableDriverClient();
+    return await driver.ListCablesAsync();
+}
+
+static async Task<object> RemoveDriverCableAsync(IReadOnlyDictionary<string, string> options)
+{
+    var idText = GetRequiredOption(options, "port-id");
+    if (!Guid.TryParse(idText, out var portId) || portId == Guid.Empty)
+    {
+        throw new ArgumentException("--port-id must be a non-empty UUID.");
+    }
+
+    var driver = new WindowsVirtualCableDriverClient();
+    await driver.RemoveCableAsync(portId);
+    return new { ok = true, portId };
+}
+
+static object RunRestrictedSecurityProbe(IReadOnlyDictionary<string, string> options)
+{
+    var pipeName = options.TryGetValue("pipe", out var configuredPipeName)
+        ? configuredPipeName
+        : PortControlProtocol.PipeName;
+    if (string.IsNullOrWhiteSpace(pipeName))
+    {
+        throw new ArgumentException("--pipe cannot be empty.");
+    }
+
+    using var identity = WindowsIdentity.GetCurrent(
+        TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
+    if (identity.IsSystem)
+    {
+        throw new InvalidOperationException(
+            "Run the security probe from an elevated interactive user, not LocalSystem.");
+    }
+
+    var principal = new WindowsPrincipal(identity);
+    if (!principal.IsInRole(WindowsBuiltInRole.Administrator))
+    {
+        throw new InvalidOperationException(
+            "Run the security probe from an elevated administrator process.");
+    }
+
+    var interactiveSid = new SecurityIdentifier(WellKnownSidType.InteractiveSid, null);
+    if (identity.Groups is null || !identity.Groups.Contains(interactiveSid))
+    {
+        throw new InvalidOperationException(
+            "The current token is not interactive; the pipe access check would not represent the WPF user.");
+    }
+
+    using var restrictedToken = CreateRestrictedTokenWithoutAdministrators(identity.AccessToken);
+    var pipePorts = WindowsIdentity.RunImpersonated(
+        restrictedToken,
+        () => ListServiceCablesSynchronously(pipeName));
+    var directDriverError = WindowsIdentity.RunImpersonated(
+        restrictedToken,
+        () =>
+        {
+            try
+            {
+                var driver = new WindowsVirtualCableDriverClient();
+                _ = driver.ListCablesAsync().GetAwaiter().GetResult();
+                return 0;
+            }
+            catch (Win32Exception exception)
+            {
+                return exception.NativeErrorCode;
+            }
+        });
+
+    const int ErrorAccessDenied = 5;
+    if (directDriverError != ErrorAccessDenied)
+    {
+        throw new InvalidOperationException(
+            directDriverError == 0
+                ? "A non-admin restricted token opened the driver control interface."
+                : $"Direct driver access failed with Win32 error {directDriverError}, expected ACCESS_DENIED (5).");
+    }
+
+    return new
+    {
+        ok = true,
+        user = identity.Name,
+        pipePortCount = pipePorts.Count,
+        directDriverError,
+    };
+}
+
+static IReadOnlyList<VirtualCableInfo> ListServiceCablesSynchronously(string pipeName)
+{
+    using var pipe = new NamedPipeClientStream(
+        ".",
+        pipeName,
+        PipeDirection.InOut,
+        PipeOptions.None);
+    pipe.Connect(timeout: 5_000);
+    var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    using var reader = new StreamReader(pipe, utf8, false, 1024, leaveOpen: true);
+    using var writer = new StreamWriter(pipe, utf8, 1024, leaveOpen: true)
+    {
+        AutoFlush = true,
+        NewLine = "\n",
+    };
+
+    var request = PortControlRequest.List();
+    writer.WriteLine(PortControlProtocol.SerializeRequest(request));
+    var responseLine = reader.ReadLineAsync()
+        .WaitAsync(TimeSpan.FromSeconds(10))
+        .GetAwaiter()
+        .GetResult()
+        ?? throw new InvalidDataException("The service closed the pipe without a response.");
+    var response = PortControlProtocol.DeserializeResponse(responseLine);
+    if (response.RequestId != request.RequestId || !response.Ok)
+    {
+        throw new InvalidDataException(
+            response.Message ?? "The restricted pipe LIST request failed.");
+    }
+
+    return response.Ports;
+}
+
+static SafeAccessTokenHandle CreateRestrictedTokenWithoutAdministrators(
+    SafeAccessTokenHandle existingToken)
+{
+    var administrators = new SecurityIdentifier(
+        WellKnownSidType.BuiltinAdministratorsSid,
+        null);
+    var sidBytes = new byte[administrators.BinaryLength];
+    administrators.GetBinaryForm(sidBytes, 0);
+    var sidBuffer = Marshal.AllocHGlobal(sidBytes.Length);
+    try
+    {
+        Marshal.Copy(sidBytes, 0, sidBuffer, sidBytes.Length);
+        var disabledSids = new[]
+        {
+            new NativeMethods.SidAndAttributes
+            {
+                Sid = sidBuffer,
+                Attributes = 0,
+            },
+        };
+        if (!NativeMethods.CreateRestrictedToken(
+                existingToken,
+                NativeMethods.DisableMaxPrivilege,
+                checked((uint)disabledSids.Length),
+                disabledSids,
+                0,
+                IntPtr.Zero,
+                0,
+                IntPtr.Zero,
+                out var restrictedToken))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        return restrictedToken;
+    }
+    finally
+    {
+        Marshal.FreeHGlobal(sidBuffer);
+    }
+}
+
 static void AddEndpoints(MMDeviceEnumerator enumerator, DataFlow flow, ICollection<object> destination)
 {
     using var devices = enumerator.EnumerateAudioEndPoints(flow, DeviceState.Active);
@@ -114,6 +290,8 @@ static async Task<object> RunLoopbackAsync(IReadOnlyDictionary<string, string> o
     using var enumerator = new MMDeviceEnumerator();
     using var renderDevice = FindEndpoint(enumerator, DataFlow.Render, renderSelector);
     using var captureDevice = FindEndpoint(enumerator, DataFlow.Capture, captureSelector);
+    SetUnityEndpointVolume(renderDevice);
+    SetUnityEndpointVolume(captureDevice);
 
     var format = WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels);
     var expected = CreatePrbsSamples(frames);
@@ -127,6 +305,10 @@ static async Task<object> RunLoopbackAsync(IReadOnlyDictionary<string, string> o
         .WithEventSync()
         .WithBufferLength(20)
         .Build();
+    var recordingStopped = new TaskCompletionSource<Exception?>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+    recorder.RecordingStopped += (_, eventArgs) =>
+        recordingStopped.TrySetResult(eventArgs.Exception);
     recorder.DataAvailable += collector.OnDataAvailable;
 
     await using var player = new WasapiPlayerBuilder()
@@ -135,6 +317,10 @@ static async Task<object> RunLoopbackAsync(IReadOnlyDictionary<string, string> o
         .WithEventSync()
         .WithLatency(20)
         .Build();
+    var playbackStopped = new TaskCompletionSource<Exception?>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+    player.PlaybackStopped += (_, eventArgs) =>
+        playbackStopped.TrySetResult(eventArgs.Exception);
     player.Init(new FiniteWaveProvider(format, expectedBytes));
 
     recorder.StartRecording();
@@ -143,8 +329,17 @@ static async Task<object> RunLoopbackAsync(IReadOnlyDictionary<string, string> o
     var playbackMilliseconds = (int)Math.Ceiling(frames * 1_000d / SampleRate);
     await Task.Delay(playbackMilliseconds + 750);
     player.Stop();
-    await Task.Delay(100);
+    var playbackException = await playbackStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    if (playbackException is not null)
+    {
+        throw new InvalidOperationException("WASAPI playback failed.", playbackException);
+    }
     recorder.StopRecording();
+    var recordingException = await recordingStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    if (recordingException is not null)
+    {
+        throw new InvalidOperationException("WASAPI capture failed.", recordingException);
+    }
     recorder.DataAvailable -= collector.OnDataAvailable;
 
     var recordedBytes = collector.ToArray();
@@ -187,6 +382,8 @@ static async Task<object> HoldEndpointsAsync(IReadOnlyDictionary<string, string>
     using var enumerator = new MMDeviceEnumerator();
     using var renderDevice = FindEndpoint(enumerator, DataFlow.Render, renderSelector);
     using var captureDevice = FindEndpoint(enumerator, DataFlow.Capture, captureSelector);
+    SetUnityEndpointVolume(renderDevice);
+    SetUnityEndpointVolume(captureDevice);
     var format = WaveFormat.CreateIeeeFloatWaveFormat(SampleRate, Channels);
     var collector = new CaptureCollector(maximumBytes: SampleRate * format.BlockAlign);
 
@@ -197,6 +394,10 @@ static async Task<object> HoldEndpointsAsync(IReadOnlyDictionary<string, string>
         .WithEventSync()
         .WithBufferLength(20)
         .Build();
+    var recordingStopped = new TaskCompletionSource<Exception?>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+    recorder.RecordingStopped += (_, eventArgs) =>
+        recordingStopped.TrySetResult(eventArgs.Exception);
     recorder.DataAvailable += collector.OnDataAvailable;
 
     await using var player = new WasapiPlayerBuilder()
@@ -205,6 +406,10 @@ static async Task<object> HoldEndpointsAsync(IReadOnlyDictionary<string, string>
         .WithEventSync()
         .WithLatency(20)
         .Build();
+    var playbackStopped = new TaskCompletionSource<Exception?>(
+        TaskCreationOptions.RunContinuationsAsynchronously);
+    player.PlaybackStopped += (_, eventArgs) =>
+        playbackStopped.TrySetResult(eventArgs.Exception);
     player.Init(new SilenceWaveProvider(format));
 
     recorder.StartRecording();
@@ -214,7 +419,17 @@ static async Task<object> HoldEndpointsAsync(IReadOnlyDictionary<string, string>
     await File.WriteAllTextAsync(fullReadyPath, "ready");
     await Task.Delay(TimeSpan.FromSeconds(seconds));
     player.Stop();
+    var playbackException = await playbackStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    if (playbackException is not null)
+    {
+        throw new InvalidOperationException("WASAPI endpoint hold playback failed.", playbackException);
+    }
     recorder.StopRecording();
+    var recordingException = await recordingStopped.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    if (recordingException is not null)
+    {
+        throw new InvalidOperationException("WASAPI endpoint hold capture failed.", recordingException);
+    }
     recorder.DataAvailable -= collector.OnDataAvailable;
 
     return new
@@ -224,6 +439,12 @@ static async Task<object> HoldEndpointsAsync(IReadOnlyDictionary<string, string>
         renderId = renderDevice.ID,
         captureId = captureDevice.ID,
     };
+}
+
+static void SetUnityEndpointVolume(MMDevice device)
+{
+    device.AudioEndpointVolume.Mute = false;
+    device.AudioEndpointVolume.MasterVolumeLevelScalar = 1f;
 }
 
 static MMDevice FindEndpoint(MMDeviceEnumerator enumerator, DataFlow flow, string selector)
@@ -417,16 +638,16 @@ internal sealed class FiniteWaveProvider(WaveFormat waveFormat, byte[] data) : I
 
     public WaveFormat WaveFormat { get; } = waveFormat;
 
-    public int Read(byte[] buffer, int bufferOffset, int count)
+    public int Read(Span<byte> buffer)
     {
         var remaining = data.Length - offset;
-        var copied = Math.Min(count, remaining);
+        var copied = Math.Min(buffer.Length, remaining);
         if (copied <= 0)
         {
             return 0;
         }
 
-        Buffer.BlockCopy(data, offset, buffer, bufferOffset, copied);
+        data.AsSpan(offset, copied).CopyTo(buffer);
         offset += copied;
         return copied;
     }
@@ -436,10 +657,10 @@ internal sealed class SilenceWaveProvider(WaveFormat waveFormat) : IWaveProvider
 {
     public WaveFormat WaveFormat { get; } = waveFormat;
 
-    public int Read(byte[] buffer, int offset, int count)
+    public int Read(Span<byte> buffer)
     {
-        Array.Clear(buffer, offset, count);
-        return count;
+        buffer.Clear();
+        return buffer.Length;
     }
 }
 
@@ -471,4 +692,29 @@ internal sealed class CaptureCollector(int maximumBytes)
             return stream.ToArray();
         }
     }
+}
+
+internal static class NativeMethods
+{
+    internal const uint DisableMaxPrivilege = 0x1;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SidAndAttributes
+    {
+        internal IntPtr Sid;
+        internal uint Attributes;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CreateRestrictedToken(
+        SafeAccessTokenHandle existingTokenHandle,
+        uint flags,
+        uint disableSidCount,
+        [In] SidAndAttributes[] sidsToDisable,
+        uint deletePrivilegeCount,
+        IntPtr privilegesToDelete,
+        uint restrictedSidCount,
+        IntPtr sidsToRestrict,
+        out SafeAccessTokenHandle newTokenHandle);
 }

@@ -241,7 +241,8 @@ function Invoke-AudioProbe {
     if (-not $SkipBuild) {
         Invoke-CheckedNative -FilePath $dotnet -ArgumentList @(
             'build', $project, '--configuration', $Configuration, '--nologo'
-        ) -FailureMessage 'The WASAPI E2E probe did not build. Install the .NET SDK selected by global.json.'
+        ) -FailureMessage 'The WASAPI E2E probe did not build. Install the .NET SDK selected by global.json.' |
+            Out-Host
     }
 
     $output = @(& $dotnet run --project $project --configuration $Configuration --no-build --no-restore -- @Arguments)
