@@ -329,7 +329,7 @@ finally {
             [void](Remove-WhenIdle -Id $createdPortId)
         }
         catch {
-            Write-Warning "E2E cleanup could not remove $createdPortId: $($_.Exception.Message)"
+            Write-Warning "E2E cleanup could not remove ${createdPortId}: $($_.Exception.Message)"
         }
     }
 }
