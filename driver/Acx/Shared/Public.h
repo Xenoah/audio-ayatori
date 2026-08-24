@@ -44,6 +44,19 @@ extern "C" {
 
 typedef struct _AYATORI_AUDIO_RING AYATORI_AUDIO_RING, *PAYATORI_AUDIO_RING;
 
+typedef enum _AYATORI_CABLE_STATE {
+    AyatoriCableStateUnknown = 0,
+    AyatoriCableStateInitializing = 1,
+    AyatoriCableStateReady = 2,
+    AyatoriCableStateRemoving = 3
+} AYATORI_CABLE_STATE;
+
+typedef struct _AYATORI_BUS_CONTEXT {
+    WDFDEVICE DefaultCable;
+} AYATORI_BUS_CONTEXT, *PAYATORI_BUS_CONTEXT;
+
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(AYATORI_BUS_CONTEXT, GetAyatoriBusContext)
+
 extern RECORDER_LOG g_AudioDspLog;
 extern RECORDER_LOG g_AudioDspMcLog;
 
@@ -54,6 +67,12 @@ typedef struct _CODEC_DEVICE_CONTEXT {
     ACXCIRCUIT      Render;
     ACXCIRCUIT      Capture;
     WDF_TRI_STATE   ExcludeD3Cold;
+    WDFDEVICE       ParentDevice;
+    GUID            CableId;
+    WCHAR           Name[64];
+    AYATORI_CABLE_STATE State;
+    BOOLEAN         RenderAdded;
+    BOOLEAN         CaptureAdded;
     PAYATORI_AUDIO_RING Ring;
     volatile LONG   ActiveRenderStreams;
     volatile LONG   ActiveCaptureStreams;

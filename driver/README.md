@@ -55,6 +55,12 @@ msbuild .\driver\Acx\AudioAyatori\AudioAyatori.Driver.sln `
 ケーブル単位のNonPagedリングへ書き込まれ、capture packetが同じリングから
 読み出します。underrunは無音補完、overrunは最古データを破棄します。
 
+親の `ROOT\AudioAyatori` は制御用FDOだけを保持します。音声端点は
+`AudioAyatori\Cable` に一致するRaw child PDOへ置かれ、子PDOの
+PrepareHardwareでrender／captureの両Circuitを公開します。これにより、次段の
+制御IOCTLから `AcxDeviceAddCircuitDevice`／`AcxDeviceRemoveCircuitDevice` を使って
+ケーブル単位で列挙できます。
+
 ## 完成条件
 
 - renderで書いたPRBSがcaptureから欠落なく取得できる

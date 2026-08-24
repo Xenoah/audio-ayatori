@@ -26,6 +26,7 @@ Environment:
 #include "streamengine.h"
 #include "AudioRingBuffer.h"
 #include "DriverSettings.h"
+#include "CableDevice.h"
 
 #ifndef __INTELLISENSE__
 #include "device.tmh"
@@ -36,6 +37,8 @@ UNICODE_STRING g_RegistryPath = { 0 };      // This is used to store the registr
 ULONG DeviceDriverTag = DRIVER_TAG;
 
 ULONG IdleTimeoutMsec = IDLE_TIMEOUT_MSEC;
+
+DECLARE_CONST_UNICODE_STRING(defaultCableName, L"Cable 1");
 
 __drv_requiresIRQL(PASSIVE_LEVEL)
 PAGED_CODE_SEG
@@ -115,8 +118,7 @@ Return Value:
     ACX_DEVICEINIT_CONFIG               devInitCfg;
     ACX_DEVICE_CONFIG                   devCfg;
     WDFDEVICE                           device = nullptr;
-    PCODEC_DEVICE_CONTEXT               devCtx;
-    WDF_PNPPOWER_EVENT_CALLBACKS        pnpPowerCallbacks;
+    PAYATORI_BUS_CONTEXT                busContext;
 
     PAGED_CODE();
 
@@ -129,40 +131,16 @@ Return Value:
     ACX_DEVICEINIT_CONFIG_INIT(&devInitCfg);
     RETURN_IF_FAILED(AcxDeviceInitInitialize(DeviceInit, &devInitCfg));
 
-    //
-    // Initialize the pnpPowerCallbacks structure.  Callback events for PNP
-    // and Power are specified here.  If you don't supply any callbacks,
-    // the Framework will take appropriate default actions based on whether
-    // DeviceInit is initialized to be an FDO, a PDO or a filter device
-    // object.
-    //
-    WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnpPowerCallbacks);
-    pnpPowerCallbacks.EvtDevicePrepareHardware = Codec_EvtDevicePrepareHardware;
-    pnpPowerCallbacks.EvtDeviceReleaseHardware = Codec_EvtDeviceReleaseHardware;
-    pnpPowerCallbacks.EvtDeviceD0Entry = Codec_EvtDeviceD0Entry;
-    pnpPowerCallbacks.EvtDeviceD0Exit = Codec_EvtDeviceD0Exit;
-    WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnpPowerCallbacks);
-
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, CODEC_DEVICE_CONTEXT);
-    attributes.EvtCleanupCallback = Codec_EvtDeviceContextCleanup;
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, AYATORI_BUS_CONTEXT);
 
     RETURN_NTSTATUS_IF_FAILED(WdfDeviceCreate(&DeviceInit, &attributes, &device));
 
     //
-    // Init Codec's device context.
+    // Initialize the software bus context. Audio circuits live on raw child PDOs.
     //
-    devCtx = GetCodecDeviceContext(device);
-    ASSERT(devCtx != nullptr);
-
-    devCtx->Render = nullptr;
-    devCtx->Capture = nullptr;
-    devCtx->ExcludeD3Cold = WdfFalse;
-    devCtx->Ring = static_cast<PAYATORI_AUDIO_RING>(
-        ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(AYATORI_AUDIO_RING), DRIVER_TAG));
-    RETURN_NTSTATUS_IF_TRUE(devCtx->Ring == nullptr, STATUS_INSUFFICIENT_RESOURCES);
-    RETURN_NTSTATUS_IF_FAILED(AyatoriRingInitialize(devCtx->Ring, AYATORI_RING_CAPACITY_BYTES));
-    devCtx->ActiveRenderStreams = 0;
-    devCtx->ActiveCaptureStreams = 0;
+    busContext = GetAyatoriBusContext(device);
+    ASSERT(busContext != nullptr);
+    busContext->DefaultCable = nullptr;
 
     //
     // The driver calls this DDI in its AddDevice callback after creating the PnP
@@ -180,14 +158,11 @@ Return Value:
     pnpCaps.SurpriseRemovalOK = WdfTrue;
     WdfDeviceSetPnpCapabilities(device, &pnpCaps);
 
-    //
-    // Create a render circuit and capture circuit and add them to the current
-    // device context. These circuits will be added to the device when the
-    // prepare hardware callback is called. 
-    //
-    RETURN_NTSTATUS_IF_FAILED(CodecR_AddStaticRender(device, &CODEC_RENDER_COMPONENT_GUID, &renderCircuitName));
-
-    RETURN_NTSTATUS_IF_FAILED(CodecC_AddStaticCapture(device, &CODEC_CAPTURE_COMPONENT_GUID, &MIC_CUSTOM_NAME, &captureCircuitName));
+    RETURN_NTSTATUS_IF_FAILED(AyatoriCreateCableDevice(
+        device,
+        &AYATORI_DEFAULT_CABLE_ID,
+        &defaultCableName,
+        &busContext->DefaultCable));
 
     return status;
 }
@@ -232,11 +207,6 @@ Return Value:
     // NOTE: Register streaming h/w resources here.
 
     //
-    // Set power policy data.
-    //
-    RETURN_NTSTATUS_IF_FAILED(Codec_SetPowerPolicy(Device));
-
-    //
     // The driver uses this DDI to associate a circuit to a device. After
     // this call the circuit is not visible until the device goes in D0.
     // For a real driver there should be a check here to make sure the
@@ -245,11 +215,19 @@ Return Value:
     // called once). 
     //
 
-    ASSERT(devCtx->Render);
-    RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuit(Device, devCtx->Render));
+    if (!devCtx->RenderAdded)
+    {
+        ASSERT(devCtx->Render);
+        RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuit(Device, devCtx->Render));
+        devCtx->RenderAdded = TRUE;
+    }
 
-    ASSERT(devCtx->Capture);
-    RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuit(Device, devCtx->Capture));
+    if (!devCtx->CaptureAdded)
+    {
+        ASSERT(devCtx->Capture);
+        RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuit(Device, devCtx->Capture));
+        devCtx->CaptureAdded = TRUE;
+    }
 
     return status;
 }
@@ -291,8 +269,17 @@ Return Value:
     //
     // The driver uses this DDI to delete a circuit from the current device. 
     //
-    RETURN_NTSTATUS_IF_FAILED(AcxDeviceRemoveCircuit(Device, devCtx->Render));
-    RETURN_NTSTATUS_IF_FAILED(AcxDeviceRemoveCircuit(Device, devCtx->Capture));
+    if (devCtx->RenderAdded)
+    {
+        RETURN_NTSTATUS_IF_FAILED(AcxDeviceRemoveCircuit(Device, devCtx->Render));
+        devCtx->RenderAdded = FALSE;
+    }
+
+    if (devCtx->CaptureAdded)
+    {
+        RETURN_NTSTATUS_IF_FAILED(AcxDeviceRemoveCircuit(Device, devCtx->Capture));
+        devCtx->CaptureAdded = FALSE;
+    }
 
     // NOTE: Release streaming h/w resources here.
 

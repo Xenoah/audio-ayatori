@@ -24,9 +24,11 @@
   <ItemGroup>
     <ClCompile Include="Device.cpp" />
     <ClCompile Include="Driver.cpp" />
+    <ClCompile Include="CableDevice.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Trace.h" />
+    <ClInclude Include="CableDevice.h" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="AudioAyatori.inf" />
