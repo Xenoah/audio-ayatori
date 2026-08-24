@@ -14,6 +14,75 @@ DECLARE_CONST_UNICODE_STRING(AyatoriCableDescription, L"Audio Ayatori virtual ca
 DECLARE_CONST_UNICODE_STRING(AyatoriCableLocation, L"Audio Ayatori virtual audio bus");
 
 _Use_decl_annotations_
+VOID
+AyatoriDeriveComponentIds(
+    const GUID* CableId,
+    GUID* RenderComponentId,
+    GUID* CaptureComponentId
+)
+{
+    *RenderComponentId = *CableId;
+    RenderComponentId->Data4[7] ^= 0x52;
+    *CaptureComponentId = *CableId;
+    CaptureComponentId->Data4[7] ^= 0x43;
+}
+
+_Use_decl_annotations_
+PAGED_CODE_SEG
+NTSTATUS
+AyatoriCableReserveStream(
+    WDFDEVICE CableDevice,
+    BOOLEAN Render
+)
+{
+    PAGED_CODE();
+
+    PCODEC_DEVICE_CONTEXT context = GetCodecDeviceContext(CableDevice);
+    WdfWaitLockAcquire(context->StateLock, nullptr);
+
+    NTSTATUS status = STATUS_SUCCESS;
+    volatile LONG* counter = Render
+        ? &context->ActiveRenderStreams
+        : &context->ActiveCaptureStreams;
+    if (context->State != AyatoriCableStateReady)
+    {
+        status = context->State == AyatoriCableStateRemoving
+            ? STATUS_DELETE_PENDING
+            : STATUS_DEVICE_NOT_READY;
+    }
+    else if (InterlockedCompareExchange(counter, 0, 0) != 0)
+    {
+        // The cable ring is single-producer/single-consumer by contract.
+        status = STATUS_DEVICE_BUSY;
+    }
+    else
+    {
+        InterlockedIncrement(counter);
+    }
+
+    WdfWaitLockRelease(context->StateLock);
+    return status;
+}
+
+_Use_decl_annotations_
+PAGED_CODE_SEG
+VOID
+AyatoriCableReleaseStream(
+    WDFDEVICE CableDevice,
+    BOOLEAN Render
+)
+{
+    PAGED_CODE();
+
+    PCODEC_DEVICE_CONTEXT context = GetCodecDeviceContext(CableDevice);
+    volatile LONG* counter = Render
+        ? &context->ActiveRenderStreams
+        : &context->ActiveCaptureStreams;
+    LONG remaining = InterlockedDecrement(counter);
+    ASSERT(remaining >= 0);
+}
+
+_Use_decl_annotations_
 PAGED_CODE_SEG
 NTSTATUS
 AyatoriCableEvtPrepareHardware(
@@ -27,6 +96,16 @@ AyatoriCableEvtPrepareHardware(
     UNREFERENCED_PARAMETER(ResourcesTranslated);
 
     PCODEC_DEVICE_CONTEXT context = GetCodecDeviceContext(Device);
+    WdfWaitLockAcquire(context->StateLock, nullptr);
+    auto releaseStateLock = scope_exit([context]() {
+        WdfWaitLockRelease(context->StateLock);
+    });
+
+    if (context->State == AyatoriCableStateRemoving)
+    {
+        return STATUS_DELETE_PENDING;
+    }
+
     if (!context->FirstTimePrepareHardware)
     {
         return STATUS_SUCCESS;
@@ -157,7 +236,14 @@ AyatoriCreateCableDevice(
     RETURN_NTSTATUS_IF_TRUE(context == nullptr, STATUS_INTERNAL_ERROR);
     RtlZeroMemory(context, sizeof(*context));
     context->ParentDevice = ParentDevice;
+    WdfObjectReference(ParentDevice);
+    context->ParentReferenced = TRUE;
+    context->Device = device;
     context->CableId = *CableId;
+    AyatoriDeriveComponentIds(
+        CableId,
+        &context->RenderComponentId,
+        &context->CaptureComponentId);
     context->State = AyatoriCableStateInitializing;
     context->FirstTimePrepareHardware = TRUE;
     RETURN_NTSTATUS_IF_TRUE(
@@ -170,6 +256,13 @@ AyatoriCreateCableDevice(
         ARRAYSIZE(context->Name),
         DisplayName->Buffer,
         DisplayName->Length / sizeof(WCHAR)));
+
+    WDF_OBJECT_ATTRIBUTES stateLockAttributes;
+    WDF_OBJECT_ATTRIBUTES_INIT(&stateLockAttributes);
+    stateLockAttributes.ParentObject = device;
+    RETURN_NTSTATUS_IF_FAILED(WdfWaitLockCreate(
+        &stateLockAttributes,
+        &context->StateLock));
 
     context->Ring = static_cast<PAYATORI_AUDIO_RING>(
         ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(AYATORI_AUDIO_RING), DRIVER_TAG));
@@ -188,18 +281,13 @@ AyatoriCreateCableDevice(
 
     // Component IDs must identify a circuit instance, not merely a circuit
     // type. Derive stable per-cable IDs while keeping render and capture apart.
-    GUID renderComponentId = *CableId;
-    renderComponentId.Data4[7] ^= 0x52;
-    GUID captureComponentId = *CableId;
-    captureComponentId.Data4[7] ^= 0x43;
-
     RETURN_NTSTATUS_IF_FAILED(CodecR_AddStaticRender(
         device,
-        &renderComponentId,
+        &context->RenderComponentId,
         &renderCircuitName));
     RETURN_NTSTATUS_IF_FAILED(CodecC_AddStaticCapture(
         device,
-        &captureComponentId,
+        &context->CaptureComponentId,
         &MIC_CUSTOM_NAME,
         &captureCircuitName));
 

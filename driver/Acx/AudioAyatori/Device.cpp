@@ -415,6 +415,22 @@ Return Value:
     devCtx = GetCodecDeviceContext(device);
     ASSERT(devCtx != nullptr);
 
+    WDFDEVICE parentDevice = devCtx->ParentDevice;
+    if (devCtx->Listed && parentDevice != nullptr)
+    {
+        PAYATORI_BUS_CONTEXT busContext = GetAyatoriBusContext(parentDevice);
+        WdfWaitLockAcquire(busContext->CableLock, nullptr);
+        if (devCtx->Listed)
+        {
+            RemoveEntryList(&devCtx->ListEntry);
+            InitializeListHead(&devCtx->ListEntry);
+            devCtx->Listed = FALSE;
+            ASSERT(busContext->CableCount > 0);
+            --busContext->CableCount;
+        }
+        WdfWaitLockRelease(busContext->CableLock);
+    }
+
     if (devCtx->Capture)
     {
         CodecC_CircuitCleanup(devCtx->Capture);
@@ -425,5 +441,12 @@ Return Value:
         AyatoriRingCleanup(devCtx->Ring);
         ExFreePoolWithTag(devCtx->Ring, DRIVER_TAG);
         devCtx->Ring = nullptr;
+    }
+
+    if (devCtx->ParentReferenced)
+    {
+        devCtx->ParentReferenced = FALSE;
+        devCtx->ParentDevice = nullptr;
+        WdfObjectDereference(parentDevice);
     }
 }

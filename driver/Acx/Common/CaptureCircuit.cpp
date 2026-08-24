@@ -513,6 +513,7 @@ Return Value:
         pinCfg.Communication = AcxPinCommunicationSink;
         pinCfg.Category = &KSCATEGORY_AUDIO;
         pinCfg.PinCallbacks = &pinCallbacks;
+        pinCfg.MaxStreams = 1;
 
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, CODEC_PIN_CONTEXT);
         attributes.EvtCleanupCallback = CodecC_EvtPinContextCleanup;
@@ -677,15 +678,6 @@ Return Value:
     CODEC_CAPTURE_CIRCUIT_CONTEXT * circuitCtx;
     CODEC_PIN_CONTEXT *             pinCtx;
 
-    auto streamEngineScope = scope_exit([&streamEngine]() {
-
-        if (streamEngine)
-        {
-            delete streamEngine;
-        }
-
-        });
-
     PAGED_CODE();
     UNREFERENCED_PARAMETER(SignalProcessingMode);
     UNREFERENCED_PARAMETER(VarArguments);
@@ -697,6 +689,15 @@ Return Value:
 
     circuitCtx = GetCaptureCircuitContext(Circuit);
     ASSERT(circuitCtx != nullptr);
+
+    PCODEC_DEVICE_CONTEXT cableContext = GetCodecDeviceContext(Device);
+    RETURN_NTSTATUS_IF_FAILED(AyatoriCableReserveStream(Device, FALSE));
+    auto streamReservation = scope_exit([Device]() {
+        AyatoriCableReleaseStream(Device, FALSE);
+    });
+    auto streamEngineScope = scope_exit([&streamEngine]() {
+        delete streamEngine;
+    });
 
     pinCtx = GetCodecPinContext(Pin);
     ASSERT(pinCtx != nullptr);
@@ -751,8 +752,10 @@ Return Value:
     RETURN_NTSTATUS_IF_TRUE(streamEngine == nullptr, STATUS_INSUFFICIENT_RESOURCES);
 
     streamCtx->StreamEngine = (PVOID)streamEngine;
- 
+    streamCtx->ActiveCounter = &cableContext->ActiveCaptureStreams;
+
     streamEngine = nullptr;
+    streamReservation.release();
 
     //
     // Done. 

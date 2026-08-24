@@ -31,9 +31,11 @@ Microsoft AudioCodec sampleを出発点とするKMDF/ACXドライバーがあり
 
 - `IOCTL_AYATORI_CREATE_CABLE`: 呼び出し側GUIDと1〜64文字の表示名で子PDOを追加
 - `IOCTL_AYATORI_LIST_CABLES`: GUID、状態、使用中stream数、表示名を一覧取得
-- `IOCTL_AYATORI_REMOVE_CABLE`: 子PDO単位で削除（使用中拒否は次段）
+- `IOCTL_AYATORI_REMOVE_CABLE`: 子PDO単位で非同期削除。render／captureのどちらかにstreamが存在すれば`STATUS_DEVICE_BUSY`
 
 最初の搬送形式は48 kHz、stereo、32-bit IEEE float固定です。
+SPSCリングの契約に合わせ、ACX host pinとドライバー状態機械の両方で
+render 1 stream／capture 1 streamに制限します。
 
 ## 参照サンプル取得
 

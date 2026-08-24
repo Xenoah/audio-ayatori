@@ -1020,6 +1020,16 @@ EvtStreamDestroy(
     streamEngine = (CStreamEngine*)ctx->StreamEngine;
     ctx->StreamEngine = NULL;
     delete streamEngine;
+
+    // Keep the cable context alive until the stream engine has released all
+    // child-owned resources, then make REMOVE eligible to proceed.
+    volatile LONG* activeCounter = ctx->ActiveCounter;
+    ctx->ActiveCounter = nullptr;
+    if (activeCounter != nullptr)
+    {
+        LONG remaining = InterlockedDecrement(activeCounter);
+        ASSERT(remaining >= 0);
+    }
 }
 
 PAGED_CODE_SEG

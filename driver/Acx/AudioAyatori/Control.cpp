@@ -86,6 +86,31 @@ FindCableLocked(
 }
 
 static
+BOOLEAN
+HasComponentCollisionLocked(
+    _In_ PAYATORI_BUS_CONTEXT BusContext,
+    _In_ const GUID* RenderComponentId,
+    _In_ const GUID* CaptureComponentId
+)
+{
+    for (PLIST_ENTRY entry = BusContext->CableList.Flink;
+         entry != &BusContext->CableList;
+         entry = entry->Flink)
+    {
+        PCODEC_DEVICE_CONTEXT cable = CONTAINING_RECORD(entry, CODEC_DEVICE_CONTEXT, ListEntry);
+        if (IsEqualGUID(*RenderComponentId, cable->RenderComponentId) ||
+            IsEqualGUID(*RenderComponentId, cable->CaptureComponentId) ||
+            IsEqualGUID(*CaptureComponentId, cable->RenderComponentId) ||
+            IsEqualGUID(*CaptureComponentId, cable->CaptureComponentId))
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+static
 NTSTATUS
 CreateCable(
     _In_ WDFDEVICE Device,
@@ -110,40 +135,61 @@ CreateCable(
     RETURN_NTSTATUS_IF_FAILED(GetBoundedName(input->Name, &name));
 
     PAYATORI_BUS_CONTEXT busContext = GetAyatoriBusContext(Device);
+    GUID renderComponentId = {};
+    GUID captureComponentId = {};
+    AyatoriDeriveComponentIds(
+        &input->CableId,
+        &renderComponentId,
+        &captureComponentId);
+    RETURN_NTSTATUS_IF_TRUE(
+        IsEmptyGuid(&renderComponentId) || IsEmptyGuid(&captureComponentId),
+        STATUS_INVALID_PARAMETER);
+
     WdfWaitLockAcquire(busContext->CableLock, nullptr);
-    NTSTATUS status = STATUS_SUCCESS;
-    WDFDEVICE cableDevice = nullptr;
 
     if (busContext->CableCount >= AYATORI_MAX_CABLES)
     {
-        status = STATUS_TOO_MANY_NAMES;
-        goto exit;
+        WdfWaitLockRelease(busContext->CableLock);
+        return STATUS_TOO_MANY_NAMES;
     }
 
     if (FindCableLocked(busContext, &input->CableId) != nullptr)
     {
-        status = STATUS_OBJECT_NAME_COLLISION;
-        goto exit;
+        WdfWaitLockRelease(busContext->CableLock);
+        return STATUS_OBJECT_NAME_COLLISION;
     }
 
-    status = AyatoriCreateCableDevice(
+    if (HasComponentCollisionLocked(
+        busContext,
+        &renderComponentId,
+        &captureComponentId))
+    {
+        WdfWaitLockRelease(busContext->CableLock);
+        return STATUS_OBJECT_NAME_COLLISION;
+    }
+
+    WdfWaitLockRelease(busContext->CableLock);
+
+    // The queue is sequential, so no competing CREATE can pass validation.
+    // Do not hold CableLock while ACX/PnP synchronously enumerates the PDO.
+    WDFDEVICE cableDevice = nullptr;
+    NTSTATUS status = AyatoriCreateCableDevice(
         Device,
         &input->CableId,
         &name,
         &cableDevice);
     if (!NT_SUCCESS(status))
     {
-        goto exit;
+        return status;
     }
 
     PCODEC_DEVICE_CONTEXT cableContext = GetCodecDeviceContext(cableDevice);
+    WdfWaitLockAcquire(busContext->CableLock, nullptr);
     InsertTailList(&busContext->CableList, &cableContext->ListEntry);
     cableContext->Listed = TRUE;
     ++busContext->CableCount;
-
-exit:
     WdfWaitLockRelease(busContext->CableLock);
-    return status;
+    return STATUS_SUCCESS;
 }
 
 static
@@ -153,6 +199,7 @@ CopyCableRecord(
     _In_ PCODEC_DEVICE_CONTEXT Cable
 )
 {
+    WdfWaitLockAcquire(Cable->StateLock, nullptr);
     RtlZeroMemory(Record, sizeof(*Record));
     Record->Size = sizeof(*Record);
     Record->Version = AYATORI_CONTROL_ABI_VERSION;
@@ -163,6 +210,75 @@ CopyCableRecord(
     Record->ActiveCaptureStreams = static_cast<ULONG>(
         InterlockedCompareExchange(&Cable->ActiveCaptureStreams, 0, 0));
     RtlCopyMemory(Record->Name, Cable->Name, sizeof(Record->Name));
+    WdfWaitLockRelease(Cable->StateLock);
+}
+
+static
+NTSTATUS
+RemoveCable(
+    _In_ WDFDEVICE Device,
+    _In_ WDFREQUEST Request
+)
+{
+    PAYATORI_REMOVE_CABLE_INPUT input = nullptr;
+    RETURN_NTSTATUS_IF_FAILED(WdfRequestRetrieveInputBuffer(
+        Request,
+        sizeof(*input),
+        reinterpret_cast<PVOID*>(&input),
+        nullptr));
+    RETURN_NTSTATUS_IF_FAILED(ValidateHeader(
+        reinterpret_cast<PAYATORI_CONTROL_HEADER>(input),
+        sizeof(*input)));
+    RETURN_NTSTATUS_IF_TRUE(IsEmptyGuid(&input->CableId), STATUS_INVALID_PARAMETER);
+
+    PAYATORI_BUS_CONTEXT busContext = GetAyatoriBusContext(Device);
+    WdfWaitLockAcquire(busContext->CableLock, nullptr);
+
+    PCODEC_DEVICE_CONTEXT cable = FindCableLocked(busContext, &input->CableId);
+    if (cable == nullptr)
+    {
+        WdfWaitLockRelease(busContext->CableLock);
+        return STATUS_NOT_FOUND;
+    }
+
+    WdfWaitLockAcquire(cable->StateLock, nullptr);
+    if (cable->ActiveRenderStreams != 0 || cable->ActiveCaptureStreams != 0)
+    {
+        WdfWaitLockRelease(cable->StateLock);
+        WdfWaitLockRelease(busContext->CableLock);
+        return STATUS_DEVICE_BUSY;
+    }
+
+    AYATORI_CABLE_STATE previousState = cable->State;
+    cable->State = AyatoriCableStateRemoving;
+    WDFDEVICE cableDevice = cable->Device;
+    WdfObjectReference(cableDevice);
+    RemoveEntryList(&cable->ListEntry);
+    InitializeListHead(&cable->ListEntry);
+    cable->Listed = FALSE;
+    ASSERT(busContext->CableCount > 0);
+    --busContext->CableCount;
+    WdfWaitLockRelease(cable->StateLock);
+    WdfWaitLockRelease(busContext->CableLock);
+
+    // ACX serializes PnP removal and deletes the child asynchronously. Do not
+    // hold the registry lock across PnP, and keep a WDF reference until this
+    // handler no longer needs the child handle.
+    NTSTATUS status = AcxDeviceRemoveCircuitDevice(Device, cableDevice);
+    if (!NT_SUCCESS(status))
+    {
+        WdfWaitLockAcquire(busContext->CableLock, nullptr);
+        WdfWaitLockAcquire(cable->StateLock, nullptr);
+        cable->State = previousState;
+        InsertTailList(&busContext->CableList, &cable->ListEntry);
+        cable->Listed = TRUE;
+        ++busContext->CableCount;
+        WdfWaitLockRelease(cable->StateLock);
+        WdfWaitLockRelease(busContext->CableLock);
+    }
+
+    WdfObjectDereference(cableDevice);
+    return status;
 }
 
 static
@@ -209,7 +325,7 @@ ListCables(
     {
         *Information = FIELD_OFFSET(AYATORI_LIST_CABLES_OUTPUT, Cables);
         WdfWaitLockRelease(busContext->CableLock);
-        return STATUS_BUFFER_TOO_SMALL;
+        return STATUS_BUFFER_OVERFLOW;
     }
 
     ULONG index = 0;
@@ -251,6 +367,10 @@ AyatoriEvtIoDeviceControl(
 
     case IOCTL_AYATORI_LIST_CABLES:
         status = ListCables(device, Request, &information);
+        break;
+
+    case IOCTL_AYATORI_REMOVE_CABLE:
+        status = RemoveCable(device, Request);
         break;
 
     default:

@@ -80,9 +80,14 @@ typedef struct _CODEC_DEVICE_CONTEXT {
     ACXCIRCUIT      Capture;
     WDF_TRI_STATE   ExcludeD3Cold;
     WDFDEVICE       ParentDevice;
+    BOOLEAN         ParentReferenced;
+    WDFDEVICE       Device;
+    WDFWAITLOCK     StateLock;
     LIST_ENTRY      ListEntry;
     BOOLEAN         Listed;
     GUID            CableId;
+    GUID            RenderComponentId;
+    GUID            CaptureComponentId;
     WCHAR           Name[AYATORI_MAX_CABLE_NAME_CHARS + 1];
     AYATORI_CABLE_STATE State;
     BOOLEAN         RenderAdded;
@@ -134,6 +139,27 @@ C_ASSERT(sizeof(AYATORI_CREATE_CABLE_INPUT) == 152);
 C_ASSERT(sizeof(AYATORI_REMOVE_CABLE_INPUT) == 24);
 C_ASSERT(FIELD_OFFSET(AYATORI_LIST_CABLES_OUTPUT, Cables) == 16);
 C_ASSERT(sizeof(AYATORI_CABLE_RECORD) == 164);
+
+PAGED_CODE_SEG
+NTSTATUS
+AyatoriCableReserveStream(
+    _In_ WDFDEVICE CableDevice,
+    _In_ BOOLEAN Render
+);
+
+PAGED_CODE_SEG
+VOID
+AyatoriCableReleaseStream(
+    _In_ WDFDEVICE CableDevice,
+    _In_ BOOLEAN Render
+);
+
+VOID
+AyatoriDeriveComponentIds(
+    _In_ const GUID* CableId,
+    _Out_ GUID* RenderComponentId,
+    _Out_ GUID* CaptureComponentId
+);
 
 //
 // Codec driver prototypes.
