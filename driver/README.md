@@ -1,6 +1,8 @@
 # Audio Ayatori Virtual Port Driver lane
 
-このディレクトリは独自仮想ポートの設計境界です。v0.2.0-alpha.1にはカーネルバイナリを含みません。
+このディレクトリは独自仮想ポートの設計境界です。`Acx/`には、
+Microsoft AudioCodec sampleを出発点とするKMDF/ACXドライバーがあります。
+一般配布用に署名されたカーネルバイナリはまだ含みません。
 
 ## 採用
 
@@ -34,6 +36,20 @@ Windows上で次を実行するとMicrosoft公式ACX AudioCodec sampleだけを�
 ```
 
 このスクリプトはAudio Ayatoriドライバーを生成しません。参照コードを取得するだけです。再現性を保つため、`-Revision`にはレビュー済みの40文字コミットSHAが必須です。
+
+## ドライバーのビルド
+
+Visual Studio 2022、Windows Driver Kit、ACX 1.1ヘッダー／ライブラリを導入した
+Developer PowerShellで実行します。
+
+```powershell
+msbuild .\driver\Acx\AudioAyatori\AudioAyatori.Driver.sln `
+  /restore /m /p:Configuration=Debug /p:Platform=x64
+```
+
+最初の固定端点は `Audio Ayatori Input 1`（render）と
+`Audio Ayatori Output 1`（capture）です。開発中の導入方法は
+`tests/driver` 配下のスクリプトを参照してください。
 
 ## 完成条件
 
