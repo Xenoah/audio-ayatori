@@ -20,6 +20,30 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $failed = $false
+          @(".\scripts", ".\src\AudioAyatori.Service") |
+            ForEach-Object {
+              Get-ChildItem $_ -Filter *.ps1 -File
+            } |
+            ForEach-Object {
+              $tokens = $null
+              $errors = $null
+              [void][Management.Automation.Language.Parser]::ParseFile(
+                $_.FullName,
+                [ref]$tokens,
+                [ref]$errors)
+              foreach ($parseError in @($errors)) {
+                Write-Error "$($_.FullName):$($parseError.Extent.StartLineNumber): $($parseError.Message)"
+                $failed = $true
+              }
+            }
+          if ($failed) {
+            throw "One or more PowerShell scripts did not parse."
+          }
+
       - name: Restore
         run: dotnet restore .\AudioAyatori.sln
 

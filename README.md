@@ -8,7 +8,7 @@ Windows 10/11用のノード式オーディオ・パッチベイです。マイ�
 
 <!-- Screenshot: replace this comment with the final image URL when available. -->
 
-> 現在は **v0.2.0-alpha.1 MVP** です。既存のWindowsオーディオエンドポイントを使うルーターは実装済み、Audio Ayatori独自の仮想エンドポイントを追加するACXドライバーは設計・制御契約までです。署名済みドライバーを同梱した完成版ではありません。
+> 公開済みの **v0.2.0-alpha.1 MVP** は既存のWindowsオーディオエンドポイントを使うルーターです。mainにはAudio Ayatori独自のACX仮想ケーブル、動的追加／削除、LocalSystem管理サービスの開発実装もありますが、Microsoft署名済みドライバーを同梱した完成版ではありません。
 
 ## ダウンロード
 
@@ -21,7 +21,7 @@ Windows 10/11用のノード式オーディオ・パッチベイです。マイ�
 - UI／制御: C# 14、.NET 10 LTS、WPF
 - 音声I/O: WASAPI、NAudio 3.0.1
 - グラフ: UI非依存の純粋C#コア
-- 仮想ポート: C++20 + KMDF + ACX 1.1（次段階）
+- 仮想ポート: C++20 + KMDF + ACX 1.1（開発実装、48 kHz／stereo固定）
 
 .NET側は `IAudioClient3` の低遅延共有モード、イベント駆動、MMCSS `Pro Audio` を優先し、機器が対応しなければ標準共有モードへ戻します。ドライバー層とUI／音声グラフを分離しているため、計測結果に応じてユーザーモードエンジンだけをネイティブC++へ差し替えられます。
 
@@ -73,6 +73,19 @@ dotnet run --project .\src\AudioAyatori.App\AudioAyatori.App.csproj -c Release
 ```powershell
 .\scripts\publish.ps1 -Runtime win-x64
 ```
+
+このpublish出力には管理サービスが `artifacts\win-x64\Service` として含まれます。
+テスト署名ドライバーを先に導入した開発機で、管理者PowerShellから次を実行します。
+
+```powershell
+.\artifacts\win-x64\Service\Install-Service.ps1
+```
+
+インストーラーはサービス一式をACL保護された `%ProgramFiles%\Audio Ayatori\Service`
+へコピーし、LocalSystem／自動起動で登録します。希望する仮想ケーブルは
+SYSTEM／Administratorsだけが変更できる
+`%ProgramData%\AudioAyatori\virtual-cables.json` へ永続化されます。
+ドライバーの開発用署名・導入手順は [driver/README.md](driver/README.md) を参照してください。
 
 ## 重要な制約
 

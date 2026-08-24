@@ -8,6 +8,7 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $artifacts = Join-Path $root "artifacts"
 $output = Join-Path $artifacts $Runtime
+$serviceOutput = Join-Path $output "Service"
 $symbols = Join-Path $artifacts "$Runtime-symbols"
 
 function Invoke-Dotnet {
@@ -55,6 +56,22 @@ Invoke-Dotnet -Arguments @(
     "-p:IncludeNativeLibrariesForSelfExtract=true",
     "-o", $output
 )
+Invoke-Dotnet -Arguments @(
+    "restore",
+    (Join-Path $root "src/AudioAyatori.Service/AudioAyatori.Service.csproj"),
+    "-r", $Runtime
+)
+Invoke-Dotnet -Arguments @(
+    "publish",
+    (Join-Path $root "src/AudioAyatori.Service/AudioAyatori.Service.csproj"),
+    "-c", "Release",
+    "-r", $Runtime,
+    "--self-contained", "true",
+    "--no-restore",
+    "-p:PublishSingleFile=true",
+    "-p:IncludeNativeLibrariesForSelfExtract=true",
+    "-o", $serviceOutput
+)
 
 $pdbFiles = @(Get-ChildItem -Path $output -Filter "*.pdb" -File -Recurse)
 if ($pdbFiles.Count -eq 0) {
@@ -76,4 +93,5 @@ Copy-Item (Join-Path $root "README.md") $output
 Copy-Item (Join-Path $root "CHANGELOG.md") $output
 
 Write-Host "Published: $output"
+Write-Host "Control service: $serviceOutput"
 Write-Host "Symbols: $symbols"

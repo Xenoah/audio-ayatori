@@ -24,7 +24,12 @@
           "required": ["name", "sampleRate", "channels"],
           "properties": {
             "operation": { "const": "create" },
-            "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[^\\u0000-\\u001F\\u007F]+$"
+            },
             "sampleRate": { "const": 48000 },
             "channels": { "const": 2 }
           }

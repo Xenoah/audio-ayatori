@@ -107,6 +107,10 @@ jobs:
 
           $requiredFiles = @(
             "AudioAyatori.exe",
+            "Service/AudioAyatori.Service.exe",
+            "Service/Install-Service.ps1",
+            "Service/Uninstall-Service.ps1",
+            "Service/README.md",
             "README.md",
             "CHANGELOG.md",
             "LICENSE",
@@ -141,6 +145,18 @@ jobs:
           }
           if (-not $versionMatches) {
             throw "AudioAyatori.exe product version '$productVersion' does not match '$expectedVersion'."
+          }
+          $serviceProductVersion = (Get-Item (
+            Join-Path $runtimeSmoke "Service/AudioAyatori.Service.exe"
+          )).VersionInfo.ProductVersion
+          $serviceVersionMatches = $serviceProductVersion -eq $expectedVersion
+          if (-not $serviceVersionMatches) {
+            $serviceVersionMatches = $serviceProductVersion.StartsWith(
+              "$expectedVersion+",
+              [StringComparison]::Ordinal)
+          }
+          if (-not $serviceVersionMatches) {
+            throw "AudioAyatori.Service.exe product version '$serviceProductVersion' does not match '$expectedVersion'."
           }
 
           @($archive, $symbolsArchive) | ForEach-Object {
