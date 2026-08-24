@@ -36,11 +36,6 @@ Environment:
 #include "captureCircuit.tmh"
 #endif
 
-//
-// Controls how the custom name of the bridge pin is read.
-//
-BOOL g_UseCustomInfName = TRUE;
-
 PAGED_CODE_SEG
 NTSTATUS
 CodecC_EvtAcxPinSetDataFormat(
@@ -197,9 +192,7 @@ CodecC_EvtAcxPinRetrieveName(
 
 Routine Description:
 
-    If g_UseCustomInfName is false then the ACX
-    pin callback EvtAcxPinRetrieveName calls this
-    function in order to retrieve the pin name. 
+    Legacy sample callback retained for the other AudioCodec variants.
 
 Return Value:
 
@@ -547,16 +540,10 @@ Return Value:
         pinCfg.Category = &KSNODETYPE_MICROPHONE;
         pinCfg.PinCallbacks = &pinCallbacks;
 
-        // Specify how to read the custom name.
-        if (g_UseCustomInfName)
-        {
-            pinCfg.Name = MicCustomName;
-        }
-        else
-        {
-            pinCallbacks.EvtAcxPinRetrieveName = CodecC_EvtAcxPinRetrieveName;
-        }
-        g_UseCustomInfName = !g_UseCustomInfName;
+        // Every dynamically-created cable resolves the same INF-backed bridge
+        // pin name. The sample's alternating callback path is test scaffolding
+        // and breaks deterministic multi-cable enumeration.
+        pinCfg.Name = MicCustomName;
 
         WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
         attributes.ParentObject = circuit;

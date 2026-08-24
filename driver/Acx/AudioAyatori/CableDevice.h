@@ -2,6 +2,9 @@
 
 #include "public.h"
 
+EVT_WDF_DEVICE_PREPARE_HARDWARE AyatoriCableEvtPrepareHardware;
+EVT_WDF_DEVICE_RELEASE_HARDWARE AyatoriCableEvtReleaseHardware;
+
 PAGED_CODE_SEG
 NTSTATUS
 AyatoriCreateCableDevice(

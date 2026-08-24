@@ -26,7 +26,7 @@ Environment:
 #include "streamengine.h"
 #include "AudioRingBuffer.h"
 #include "DriverSettings.h"
-#include "CableDevice.h"
+#include "Control.h"
 
 #ifndef __INTELLISENSE__
 #include "device.tmh"
@@ -37,8 +37,6 @@ UNICODE_STRING g_RegistryPath = { 0 };      // This is used to store the registr
 ULONG DeviceDriverTag = DRIVER_TAG;
 
 ULONG IdleTimeoutMsec = IDLE_TIMEOUT_MSEC;
-
-DECLARE_CONST_UNICODE_STRING(defaultCableName, L"Cable 1");
 
 __drv_requiresIRQL(PASSIVE_LEVEL)
 PAGED_CODE_SEG
@@ -140,7 +138,15 @@ Return Value:
     //
     busContext = GetAyatoriBusContext(device);
     ASSERT(busContext != nullptr);
-    busContext->DefaultCable = nullptr;
+    InitializeListHead(&busContext->CableList);
+    busContext->CableCount = 0;
+
+    WDF_OBJECT_ATTRIBUTES lockAttributes;
+    WDF_OBJECT_ATTRIBUTES_INIT(&lockAttributes);
+    lockAttributes.ParentObject = device;
+    RETURN_NTSTATUS_IF_FAILED(WdfWaitLockCreate(
+        &lockAttributes,
+        &busContext->CableLock));
 
     //
     // The driver calls this DDI in its AddDevice callback after creating the PnP
@@ -158,11 +164,7 @@ Return Value:
     pnpCaps.SurpriseRemovalOK = WdfTrue;
     WdfDeviceSetPnpCapabilities(device, &pnpCaps);
 
-    RETURN_NTSTATUS_IF_FAILED(AyatoriCreateCableDevice(
-        device,
-        &AYATORI_DEFAULT_CABLE_ID,
-        &defaultCableName,
-        &busContext->DefaultCable));
+    RETURN_NTSTATUS_IF_FAILED(AyatoriConfigureControlDevice(device));
 
     return status;
 }

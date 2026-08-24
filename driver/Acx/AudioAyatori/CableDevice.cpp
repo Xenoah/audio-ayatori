@@ -13,6 +13,59 @@ DECLARE_CONST_UNICODE_STRING(AyatoriCableHardwareId, L"AudioAyatori\\Cable");
 DECLARE_CONST_UNICODE_STRING(AyatoriCableDescription, L"Audio Ayatori virtual cable");
 DECLARE_CONST_UNICODE_STRING(AyatoriCableLocation, L"Audio Ayatori virtual audio bus");
 
+_Use_decl_annotations_
+PAGED_CODE_SEG
+NTSTATUS
+AyatoriCableEvtPrepareHardware(
+    WDFDEVICE Device,
+    WDFCMRESLIST ResourcesRaw,
+    WDFCMRESLIST ResourcesTranslated
+)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(ResourcesRaw);
+    UNREFERENCED_PARAMETER(ResourcesTranslated);
+
+    PCODEC_DEVICE_CONTEXT context = GetCodecDeviceContext(Device);
+    if (!context->FirstTimePrepareHardware)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (!context->RenderAdded)
+    {
+        RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuit(Device, context->Render));
+        context->RenderAdded = TRUE;
+    }
+
+    if (!context->CaptureAdded)
+    {
+        RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuit(Device, context->Capture));
+        context->CaptureAdded = TRUE;
+    }
+
+    context->FirstTimePrepareHardware = FALSE;
+    context->State = AyatoriCableStateReady;
+    return STATUS_SUCCESS;
+}
+
+_Use_decl_annotations_
+PAGED_CODE_SEG
+NTSTATUS
+AyatoriCableEvtReleaseHardware(
+    WDFDEVICE Device,
+    WDFCMRESLIST ResourcesTranslated
+)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(Device);
+    UNREFERENCED_PARAMETER(ResourcesTranslated);
+
+    // The circuits are owned by this dynamic raw PDO and remain attached over
+    // rebalance. ACX tears them down when the child PDO is removed.
+    return STATUS_SUCCESS;
+}
+
 PAGED_CODE_SEG
 NTSTATUS
 AyatoriCreateCableDevice(
@@ -82,8 +135,8 @@ AyatoriCreateCableDevice(
 
     WDF_PNPPOWER_EVENT_CALLBACKS pnpCallbacks;
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnpCallbacks);
-    pnpCallbacks.EvtDevicePrepareHardware = Codec_EvtDevicePrepareHardware;
-    pnpCallbacks.EvtDeviceReleaseHardware = Codec_EvtDeviceReleaseHardware;
+    pnpCallbacks.EvtDevicePrepareHardware = AyatoriCableEvtPrepareHardware;
+    pnpCallbacks.EvtDeviceReleaseHardware = AyatoriCableEvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(deviceInit, &pnpCallbacks);
 
     WDF_OBJECT_ATTRIBUTES attributes;
@@ -106,6 +159,7 @@ AyatoriCreateCableDevice(
     context->ParentDevice = ParentDevice;
     context->CableId = *CableId;
     context->State = AyatoriCableStateInitializing;
+    context->FirstTimePrepareHardware = TRUE;
     RETURN_NTSTATUS_IF_TRUE(
         DisplayName->Buffer == nullptr ||
         DisplayName->Length == 0 ||
@@ -132,18 +186,24 @@ AyatoriCreateCableDevice(
     pnpCapabilities.UniqueID = WdfTrue;
     WdfDeviceSetPnpCapabilities(device, &pnpCapabilities);
 
+    // Component IDs must identify a circuit instance, not merely a circuit
+    // type. Derive stable per-cable IDs while keeping render and capture apart.
+    GUID renderComponentId = *CableId;
+    renderComponentId.Data4[7] ^= 0x52;
+    GUID captureComponentId = *CableId;
+    captureComponentId.Data4[7] ^= 0x43;
+
     RETURN_NTSTATUS_IF_FAILED(CodecR_AddStaticRender(
         device,
-        &CODEC_RENDER_COMPONENT_GUID,
+        &renderComponentId,
         &renderCircuitName));
     RETURN_NTSTATUS_IF_FAILED(CodecC_AddStaticCapture(
         device,
-        &CODEC_CAPTURE_COMPONENT_GUID,
+        &captureComponentId,
         &MIC_CUSTOM_NAME,
         &captureCircuitName));
 
     RETURN_NTSTATUS_IF_FAILED(AcxDeviceAddCircuitDevice(ParentDevice, device));
-    context->State = AyatoriCableStateReady;
     *CableDevice = device;
     deleteDeviceOnFailure.release();
     return STATUS_SUCCESS;

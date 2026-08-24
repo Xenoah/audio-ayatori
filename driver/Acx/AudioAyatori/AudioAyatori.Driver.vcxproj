@@ -25,10 +25,12 @@
     <ClCompile Include="Device.cpp" />
     <ClCompile Include="Driver.cpp" />
     <ClCompile Include="CableDevice.cpp" />
+    <ClCompile Include="Control.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="Trace.h" />
     <ClInclude Include="CableDevice.h" />
+    <ClInclude Include="Control.h" />
   </ItemGroup>
   <ItemGroup>
     <Inf Include="AudioAyatori.inf" />

@@ -25,7 +25,15 @@ Microsoft AudioCodec sampleを出発点とするKMDF/ACXドライバーがあり
 
 ## 制御面
 
-非管理者UIはローカルの管理サービスへ名前付きパイプで要求します。サービスが要求を検証し、ドライバーIOCTL／ACX Factory Circuitを操作します。要求形式は `port-control.schema.json` を参照してください。
+非管理者UIはローカルの管理サービスへ名前付きパイプで要求します。サービスが要求を検証し、管理者専用デバイスインターフェースへIOCTLを送ります。ドライバーは最大8本のRaw child PDOを列挙し、各子PDOへrender／capture Circuitを一組ずつ公開します。要求形式は `port-control.schema.json` を参照してください。
+
+ネイティブABI v1の最小操作は次のとおりです。
+
+- `IOCTL_AYATORI_CREATE_CABLE`: 呼び出し側GUIDと1〜64文字の表示名で子PDOを追加
+- `IOCTL_AYATORI_LIST_CABLES`: GUID、状態、使用中stream数、表示名を一覧取得
+- `IOCTL_AYATORI_REMOVE_CABLE`: 子PDO単位で削除（使用中拒否は次段）
+
+最初の搬送形式は48 kHz、stereo、32-bit IEEE float固定です。
 
 ## 参照サンプル取得
 
@@ -47,9 +55,9 @@ msbuild .\driver\Acx\AudioAyatori\AudioAyatori.Driver.sln `
   /restore /m /p:Configuration=Debug /p:Platform=x64
 ```
 
-最初の固定端点は `Audio Ayatori Input 1`（render）と
-`Audio Ayatori Output 1`（capture）です。開発中の導入方法は
-`driver/tests` 配下のスクリプトを参照してください。
+CREATE後に `Audio Ayatori Input 1`（render）と
+`Audio Ayatori Output 1`（capture）がケーブルごとに現れます。開発中の導入方法は
+`driver/tests` 配下のスクリプトを参照してください。ドライバー導入直後は管理用FDOだけで、音声端点は0本です。
 
 最初の搬送形式は48 kHz、stereo、32-bit IEEE float固定です。render packetは
 ケーブル単位のNonPagedリングへ書き込まれ、capture packetが同じリングから
